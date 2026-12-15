@@ -5,6 +5,7 @@
 - Chrome omits non-CORS cross-origin images from the canvas, so the gallery templates add `crossorigin` through `window.FrommPreviewHic.cors` (media tab, feature on); older cards get it on activation.
 - Off switch `fromm.previewHic`=`off` (preview storage prefix applies). Console `FrommPreviewHic.report()` gives paints, draw ms, header pictures, frame gaps while scrolling.
 - Checks: `test/preview-hic-media.browser.cjs` (gallery inside the drawable canvas, CORS, photo pixels in the canvas, wheel scroll redraws canvas and header, double-click opens the lightbox, leaving the tab restores, off switch). Locally (Chromium 158, SwiftShader) it passes, as do `artist-preview`, `preview-glass-engines` and the five unit files. CI runs it with the runner's Chrome (`PREVIEW_HIC_CHANNEL=chrome`); a browser without the feature keeps the media tab unchanged and the test says so.
+- Deployed 2026-12-15: preview main `8664909`, Pages run 49600110954 green; the public `pr123-build.json` names `8664909` and `previewHicMedia`. The first run's deploy step failed on a GitHub artifact lookup ("Found 0 artifact(s)"); its re-run then failed the new test, which read the photo before its 0.18s fade-in (fixed in `8664909` by waiting for the colour).
 - Known limits: native video controls are not painted in the canvas (Chrome privacy rule); frame numbers from SwiftShader are meaningless; real-account photos and Mac speed are unverified until the user tries the deployed preview.
 
 ---
