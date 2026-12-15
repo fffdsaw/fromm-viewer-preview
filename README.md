@@ -1,3 +1,14 @@
+# 2026-12-15 · 미디어 탭 상단바 HTML-in-Canvas 실험
+
+- PC 크롬 157 이상에서 **미디어 탭에 있을 때만** 사진 목록을 화면 크기 캔버스(`<canvas content="drawable">`) 안의 스크롤 상자로 옮깁니다. 목록은 브라우저가 그 캔버스에 직접 그립니다. 클릭, 두 번 눌러 크게 보기, 글자 선택은 그대로 됩니다.
+- 상단바 유리는 운영 사이트의 WebGL 엔진(`vendor/liquid-glass-webgl/engine.js`, fromm-viewer `8f601f2`, MIT)과 같은 값을 씁니다. 다만 뒤 그림을 자바스크립트로 다시 그리지 않고 그 캔버스에서 바로 가져옵니다.
+- 크롬은 CORS 허락이 없는 다른 서버 사진을 캔버스에 그리지 않습니다. 그래서 켜져 있는 동안 미디어 탭 사진·영상을 `crossorigin`으로 불러옵니다(확장 프로그램이 허락을 붙임).
+- 끄기: 콘솔에서 `localStorage.setItem('fromm.previewHic','off')` 후 새로고침. 켜기: `localStorage.removeItem('fromm.previewHic')`. 스크롤 숫자: `FrommPreviewHic.report()`.
+- 한계: 영상의 기본 재생 막대는 캔버스에 그려지지 않습니다(크롬 개인정보 규칙). 미디어 탭에서는 페이지 대신 목록 상자가 스크롤됩니다. 다른 탭으로 가면 원래대로 돌아옵니다.
+- 파일: `overrides/preview-hic-media.js`, `test/preview-hic-media.browser.cjs`, `scripts/build-pr123-preview.py`(복사·연결), 작업 흐름 검사.
+
+---
+
 # 2026-11-24 · 광학 엔진 비교
 
 실험용 웹의 **설정 → 유리 효과 → 광학 엔진**에서 Meapri Liquid Glass와 ybouane LiquidGlass를 즉시 전환할 수 있습니다. Meapri가 처음 선택되며, ybouane은 별도의 굴절·가장자리 폭·반사광·흐림·색수차 설정을 사용합니다. 설정은 실험용 저장 키에 보관됩니다.

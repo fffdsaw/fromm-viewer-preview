@@ -1,3 +1,14 @@
+# 2026-12-15 — Media-tab header glass through HTML-in-Canvas (preview only)
+
+- Goal: check on the user's Mac whether the header glass keeps up with scrolling when the browser paints the page into a canvas (Chrome 157+ HTML-in-Canvas) instead of the production engine redrawing the DOM in JS (`dom-snapshot`). Production `fffdsaw/fromm-viewer` is unchanged; its measured Mac numbers (media tab, synthetic large photos): header picture p95 20.5ms, header follows scroll p95 124ms / max 158ms.
+- `overrides/preview-hic-media.js` (module): on PC and only while `state.filter==='media'`, moves `#timeline` into `<canvas content="drawable" class="preview-hic-stage">` > `.preview-hic-scroll[drawable]` (fixed, window height), draws it in `onpaint` with `drawElementImage`, and mounts the production card-glass optics (`vendor/liquid-glass-webgl/engine.js`, copied from fromm-viewer `8f601f2`) on `.viewer-header`, whose picture is copied from that canvas. Leaving the media tab moves `#timeline` back and restores the window scroll. Scroll-to-top moves the inner box.
+- Chrome omits non-CORS cross-origin images from the canvas, so the gallery templates add `crossorigin` through `window.FrommPreviewHic.cors` (media tab, feature on); older cards get it on activation.
+- Off switch `fromm.previewHic`=`off` (preview storage prefix applies). Console `FrommPreviewHic.report()` gives paints, draw ms, header pictures, frame gaps while scrolling.
+- Checks: `test/preview-hic-media.browser.cjs` (gallery inside the drawable canvas, CORS, photo pixels in the canvas, wheel scroll redraws canvas and header, double-click opens the lightbox, leaving the tab restores, off switch). Locally (Chromium 158, SwiftShader) it passes, as do `artist-preview`, `preview-glass-engines` and the five unit files. CI runs it with the runner's Chrome (`PREVIEW_HIC_CHANNEL=chrome`); a browser without the feature keeps the media tab unchanged and the test says so.
+- Known limits: native video controls are not painted in the canvas (Chrome privacy rule); frame numbers from SwiftShader are meaningless; real-account photos and Mac speed are unverified until the user tries the deployed preview.
+
+---
+
 # 2026-11-24 — Preview LiquidGlass comparison
 
 - Target `fffdsaw/fromm-viewer-preview`, branch `feature/ybouane-liquid-glass-engine-comparison`, preview base `e1e6dc9`. The generated site still uses the read-only source `a21ced8` and all of the preview's Artist, nickname and storage overrides.
