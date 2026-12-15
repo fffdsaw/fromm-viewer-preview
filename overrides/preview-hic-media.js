@@ -18,7 +18,8 @@ const supported = probe.content === 'drawable' && 'drawElementImage' in CanvasRe
 const pc = matchMedia('(min-width:701px) and (hover:hover) and (pointer:fine)');
 const enabled = () => localStorage.getItem('fromm.previewHic') !== 'off';
 const media = () => typeof state !== 'undefined' && state.filter === 'media';
-const on = () => supported && enabled() && pc.matches && media();
+const opaque = matchMedia('(prefers-reduced-transparency: reduce)'), contrast = matchMedia('(forced-colors: active)');
+const on = () => supported && enabled() && pc.matches && !opaque.matches && !contrast.matches && media();
 
 // The production header's card glass values (vendor/liquid-glass-webgl/card-glass.js).
 const OPTICS = {
@@ -32,8 +33,10 @@ const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, gaps: [], scro
 
 const style = document.createElement('style');
 style.textContent = `
-html.preview-hic .viewer-header::before,html.preview-hic .viewer-header::after{opacity:0!important}
-html.preview-hic .viewer-header{background:transparent!important;border-color:transparent!important;box-shadow:0 16.5px 36px rgba(0,0,0,.08),0 26.4px 55.9px rgba(0,0,0,.08)!important}
+/* Stronger than the themes' own header colours (themes.css: :root[data-fromm-theme]:not(...) :is(.viewer-header,.topbar)). */
+:root:root:root.preview-hic .viewer-header::before,:root:root:root.preview-hic .viewer-header::after{opacity:0!important}
+:root:root:root.preview-hic .viewer-header{background:transparent!important;border-color:transparent!important;box-shadow:0 16.5px 36px rgba(0,0,0,.08),0 26.4px 55.9px rgba(0,0,0,.08)!important}
+:root:root:root.preview-hic .viewer-header .topbar{background:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 .preview-hic-stage{position:fixed;top:0;z-index:0;display:block;margin:0;padding:0;border:0}
 .preview-hic-scroll{display:block;box-sizing:border-box;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
 `;
@@ -266,7 +269,7 @@ const watch = new MutationObserver(sync);
 const tl = document.querySelector('#timeline');
 if (tl) watch.observe(tl, { attributes: true, attributeFilter: ['class'], childList: true });
 document.addEventListener('click', () => queueMicrotask(sync));
-pc.addEventListener('change', sync);
+for (const q of [pc, opaque, contrast]) q.addEventListener('change', sync);
 sync();
 
 const pct = (list, p) => { if (!list.length) return 0; const a = [...list].sort((x, y) => x - y); return +a[Math.min(a.length - 1, Math.floor(p * a.length))].toFixed(1); };

@@ -69,6 +69,12 @@ async function open(context, url) {
     const painted = await page.evaluate(sample);
     assert.equal(painted.alpha, 255, 'photo pixels drawn');
     assert.ok(painted.red > 150 && painted.green < 120 && painted.blue < 120, `first photo is red in the canvas: ${JSON.stringify(painted)}`);
+    // A dark theme's own header colours do not cover the glass (its top row was opaque in classic).
+    const rows = await page.evaluate(() => {
+      document.documentElement.dataset.frommTheme = 'classic';
+      return ['.viewer-header', '.viewer-header .topbar'].map(s => getComputedStyle(document.querySelector(s)).backgroundColor);
+    });
+    assert.deepEqual(rows, ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], 'header rows stay clear over the glass in the dark theme');
     // Scrolling the gallery redraws the canvas and the header glass from it.
     await page.evaluate(() => FrommPreviewHic.reset());
     await page.mouse.move(700, 600);
