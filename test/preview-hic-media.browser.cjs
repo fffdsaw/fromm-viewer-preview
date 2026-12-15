@@ -56,15 +56,17 @@ async function open(context, url) {
     await page.waitForFunction(() => window.FrommPreviewHic.on && document.querySelector('.viewer-header [data-glass-canvas]'));
     assert.equal(await page.evaluate(() => document.querySelector('#timeline').closest('canvas[content="drawable"] > .preview-hic-scroll[drawable]') !== null), true, 'gallery inside the drawable canvas');
     assert.equal(await page.evaluate(() => [...document.querySelectorAll('#timeline img.gallery-image')].every(img => img.crossOrigin === 'anonymous')), true, 'media-tab photos load with CORS');
-    // The browser paints the gallery into the canvas, photos included.
+    // The browser paints the gallery into the canvas, photos included (once the photo has loaded and faded in;
+    // a slow runner first shows the card's dark placeholder).
     await page.waitForFunction(() => document.querySelector('#timeline img.gallery-image')?.complete);
-    await page.waitForTimeout(300);
-    const painted = await page.evaluate(() => {
+    const sample = () => {
       const canvas = document.querySelector('.preview-hic-stage'), img = document.querySelector('#timeline img.gallery-image');
       const c = canvas.getBoundingClientRect(), r = img.getBoundingClientRect(), k = canvas.width / c.width;
       const [red, green, blue, alpha] = canvas.getContext('2d').getImageData((r.left + r.width / 2 - c.left) * k, (r.top + r.height / 2 - c.top) * k, 1, 1).data;
       return {red, green, blue, alpha};
-    });
+    };
+    await page.waitForFunction(`(${sample})().red > 150`, null, {timeout:10000}).catch(() => {});
+    const painted = await page.evaluate(sample);
     assert.equal(painted.alpha, 255, 'photo pixels drawn');
     assert.ok(painted.red > 150 && painted.green < 120 && painted.blue < 120, `first photo is red in the canvas: ${JSON.stringify(painted)}`);
     // Scrolling the gallery redraws the canvas and the header glass from it.
