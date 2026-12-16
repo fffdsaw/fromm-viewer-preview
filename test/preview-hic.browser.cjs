@@ -51,8 +51,20 @@ const chat = (page) => page.evaluate(() => {
   state.messages = messages; state.chatMessages = messages; state.chatHistoryComplete = true; state.chatAutoTopPending = false;
   state.filter = 'all'; renderChatWindow(filteredMessages(), 390);
 });
-const chatBoxes = (page) => page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
+const chatRead = (page) => page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
+  header: Math.round(document.querySelector('.viewer-header').getBoundingClientRect().height),
   boxes: ['c360', 'c370', 'c380'].map(id => {const r = document.querySelector(`.msg[data-message-id="${id}"]`)?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null;})}));
+// The conversation once it has settled (a slow runner was still laying it out after 800ms): two reads in a row agree.
+const chatBoxes = async (page) => {
+  let last = await chatRead(page);
+  for (let i = 0; i < 25; i++) {
+    await page.waitForTimeout(300);
+    const next = await chatRead(page);
+    if (JSON.stringify(next) === JSON.stringify(last)) return next;
+    last = next;
+  }
+  return last;
+};
 (async () => {
   const server = await serve();
   const channel = process.env.PREVIEW_HIC_CHANNEL || undefined;
