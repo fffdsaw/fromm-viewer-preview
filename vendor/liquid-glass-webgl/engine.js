@@ -647,8 +647,21 @@ vec2 radialBend(vec2 q, float d) {
 }
 // Frost after the bend: every tap is bent on its own, and taps outside the glass are left
 // out (the SVG filter saw nothing beyond the card), so the rim keeps its colour.
+// (Preview change) With a colour split (uDisp), red and blue are read a little further along the
+// bend and a little short of it, as the SVG filter splits the blurred picture along its whole
+// displacement band: the split follows radialSplit (the bend's band on a gentler curve), so it
+// shows through the frost instead of only on the rim's last pixels.
+vec2 radialSplit(vec2 q, float d) {
+  vec2 c = q - vec2(uBodyX, 0.0);
+  float k = pow(radialRatio(d), 2.0) * smoothstep(1.5 * uCssPx, -0.5 * uCssPx, d);
+  return -c / max(length(c), 1e-4) * k * uRadial;
+}
+vec3 splitRead(vec2 at, vec2 s, float lod) {
+  return vec3(backdrop(toUv(at + s), lod).r, backdrop(toUv(at), lod).g, backdrop(toUv(at - s), lod).b);
+}
 vec3 frostedRadial(vec2 q, float dq, float sigma) {
   float lod = max(log2(sigma * 0.8 * uUnit) - 0.5, 0.0);
+  float split = uDisp * 0.35;
   vec3 sum = vec3(0.0);
   float total = 0.0;
   for (int i = 0; i < 32; i++) {
@@ -659,10 +672,13 @@ vec3 frostedRadial(vec2 q, float dq, float sigma) {
     // One shape per tap: it masks the tap and bends it.
     float dt = shape(t);
     float w = exp(-0.5 * r * r / (sigma * sigma)) * step(dt, 0.0);
-    sum += backdrop(toUv(uCenter + t + radialBend(t, dt)), lod) * w;
+    vec2 at = uCenter + t + radialBend(t, dt);
+    sum += (split > 0.0 ? splitRead(at, radialSplit(t, dt) * split, lod) : backdrop(toUv(at), lod)) * w;
     total += w;
   }
-  return total > 1e-4 ? sum / total : backdrop(toUv(uCenter + q + radialBend(q, dq)), lod);
+  if (total > 1e-4) return sum / total;
+  vec2 at = uCenter + q + radialBend(q, dq);
+  return split > 0.0 ? splitRead(at, radialSplit(q, dq) * split, lod) : backdrop(toUv(at), lod);
 }
 // How much of the frost this deep in the glass is read from the picture (0 = worked out here).
 // Within four of the picture's texels of the rim it is worked out in full: it changes too fast

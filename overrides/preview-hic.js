@@ -12,7 +12,7 @@
  * Turn off: localStorage.setItem('fromm.previewHic','off') and reload; on again: removeItem.
  * Numbers while scrolling: FrommPreviewHic.report() in the console.
  */
-import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-20261215';
+import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-split-20261216';
 
 const probe = document.createElement('canvas');
 probe.setAttribute('content', 'drawable');
@@ -59,6 +59,10 @@ style.textContent = `
 :root:root:root.preview-hic .viewer-header::before,:root:root:root.preview-hic .viewer-header::after{opacity:0!important}
 :root:root:root.preview-hic .viewer-header{background:transparent!important;border-color:transparent!important;box-shadow:0 16.5px 36px rgba(0,0,0,.08),0 26.4px 55.9px rgba(0,0,0,.08)!important}
 :root:root:root.preview-hic .viewer-header .topbar{background:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+/* The page-coloured inner corners under the header (glowme.css: rounded edge where scrolled media meets the
+ * pinned header) belong to the opaque header: under the glass they stay put while the page moves. Production's
+ * glass header hides them the same way (themes.css: .glass-light ... ::after{display:none}). */
+:root:root:root.preview-hic :is(.pc-media-row:not([hidden]),.pc-video-list .topbar)::after{display:none!important}
 /* The canvas stays put; the box inside it does not scroll by hand (the page does) and follows the page. */
 .preview-hic-stage{position:fixed;top:0;z-index:0;display:block;margin:0;padding:0;border:0}
 .preview-hic-scroll{display:block;box-sizing:border-box;overflow:hidden;overflow-anchor:none}

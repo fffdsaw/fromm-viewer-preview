@@ -117,6 +117,8 @@ const chatBoxes = async (page) => {
       return ['.viewer-header', '.viewer-header .topbar'].map(s => getComputedStyle(document.querySelector(s)).backgroundColor);
     });
     assert.deepEqual(rows, ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], 'header rows stay clear over the glass in the dark theme');
+    // The page-coloured inner corners under the opaque header would stay put while the list moves under the glass.
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.pc-media-row:not([hidden])'), '::after').display), 'none', 'no fixed corner pieces under the glass header');
     // The page itself scrolls (wheel over the list); the list in the canvas follows, the canvas and the header
     // glass are redrawn.
     await page.evaluate(() => FrommPreviewHic.reset());
@@ -126,6 +128,32 @@ const chatBoxes = async (page) => {
     const after = await page.evaluate(() => ({y:scrollY, top:document.querySelector('.preview-hic-scroll').scrollTop, report:FrommPreviewHic.report()}));
     assert.ok(after.y > 600 && Math.abs(after.top - after.y) < 1, `page scrolled and the list followed: ${after.y} / ${after.top}`);
     assert.ok(after.report.paints >= 3 && after.report.headerPictures >= 3, `canvas and header redrawn: ${JSON.stringify(after.report)}`);
+    // Settings > 색수차 splits the header's colours through its frost (the photos' edges under the rim fringe):
+    // red and blue move far more than between two pictures at 0.
+    const fringe = async () => {
+      const clip = await page.evaluate(() => {const r = document.querySelector('.viewer-header').getBoundingClientRect(); return {x:r.left, y:r.top, width:r.width, height:r.height};});
+      const at = async (chromatic) => {
+        await page.evaluate((c) => FrommGlassSettings.set({chromatic:c}, {immediate:true}), chromatic);
+        await page.waitForTimeout(700);
+        return (await page.screenshot({clip})).toString('base64');
+      };
+      await at(100); // the header takes up any change made before (the theme above) on its first new setting
+      const zero = await at(0), again = await at(0), full = await at(100);
+      await page.evaluate(() => FrommGlassSettings.reset());
+      return page.evaluate(async ([a, b, c]) => {
+        const read = async (s) => {
+          const bmp = await createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob());
+          const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d');
+          ctx.drawImage(bmp, 0, 0);
+          return ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+        };
+        const [p, q, r] = [await read(a), await read(b), await read(c)];
+        const diff = (x, y) => {let sum = 0; for (let i = 0; i < x.length; i += 4) sum += Math.abs(x[i] - y[i]) + Math.abs(x[i + 2] - y[i + 2]); return sum / (x.length / 4);};
+        return {noise: diff(p, q), split: diff(p, r)};
+      }, [zero, again, full]);
+    };
+    const split = await fringe();
+    assert.ok(split.split > 0.5 && split.split > 4 * split.noise, `색수차 shows on the header glass: ${JSON.stringify(split)}`);
     // Clicks land on what is drawn: double-clicking a photo opens the enlarged view.
     const box = await page.evaluate(() => {
       const img = [...document.querySelectorAll('#timeline img.gallery-image')].find(el => el.getBoundingClientRect().top > 300);
@@ -181,6 +209,7 @@ const chatBoxes = async (page) => {
     const off = await open(context, server.url);
     await off.page.waitForTimeout(500);
     assert.equal(await off.page.locator('.preview-hic-stage').count(), 0);
+    assert.equal(await off.page.evaluate(() => getComputedStyle(document.querySelector('.pc-media-row:not([hidden])'), '::after').display), 'block', 'opaque header keeps its inner corners');
     assert.equal(await off.page.evaluate(() => document.querySelector('#timeline img.gallery-image')?.hasAttribute('crossorigin')), false);
     assert.deepEqual(await boxesAt(off.page, 1500), mediaOn, 'media boxes as without the canvas');
     // The same steps as above before the conversation: back to the top, photos tab.
