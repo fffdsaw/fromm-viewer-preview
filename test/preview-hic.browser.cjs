@@ -37,12 +37,16 @@ async function open(context, url) {
   });
   return {page, errors};
 }
-const boxesAt = (page, y) => page.evaluate(async (y) => {
-  scrollTo(0, y);
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-  return {y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
-    cards: [...document.querySelectorAll('#timeline .media-card')].slice(8, 12).map(e => {const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);})};
-}, y);
+// Card boxes with the page at y (a slow runner was still finishing the earlier wheel scroll: move again until the
+// page stays at y).
+const boxesAt = async (page, y) => {
+  for (let i = 0, still = 0; i < 30 && still < 2; i++) {
+    const at = await page.evaluate(async (y) => {scrollTo(0, y); await new Promise(r => setTimeout(r, 150)); return Math.round(scrollY);}, y);
+    still = at === y ? still + 1 : 0;
+  }
+  return page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
+    cards: [...document.querySelectorAll('#timeline .media-card')].slice(8, 12).map(e => {const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);})}));
+};
 const chat = (page) => page.evaluate(() => {
   const t0 = 1791534600000;
   const messages = Array.from({length:400}, (_, i) => i === 383
