@@ -33,7 +33,7 @@ for directory in ("assets", "vendor"):
 shutil.copytree(preview / "vendor" / "ybouane", site / "vendor" / "ybouane", dirs_exist_ok=True)
 # Production WebGL glass engine (fromm-viewer 8f601f2, MIT) for the media-tab HTML-in-Canvas header.
 shutil.copytree(preview / "vendor" / "liquid-glass-webgl", site / "vendor" / "liquid-glass-webgl", dirs_exist_ok=True)
-for filename in ("preview-storage.js", "preview-artist-banner.js", "preview-artist.css", "preview-artist.js", "preview-nickname.js", "preview-artist-feed.css", "preview-artist-feed.js", "preview-neutral-glass.css", "preview-artist-posts.js", "preview-artist-posts.css", "preview-glass-optics.js", "preview-glass-backdrop.js", "preview-glass-settings.js", "preview-glass-optics.css", "preview-hic-media.js"):
+for filename in ("preview-storage.js", "preview-artist-banner.js", "preview-artist.css", "preview-artist.js", "preview-nickname.js", "preview-artist-feed.css", "preview-artist-feed.js", "preview-neutral-glass.css", "preview-artist-posts.js", "preview-artist-posts.css", "preview-glass-optics.js", "preview-glass-backdrop.js", "preview-glass-settings.js", "preview-glass-optics.css", "preview-hic.js"):
     shutil.copy2(preview / "overrides" / filename, site / filename)
 
 def replace_exact(value, old, new, why):
@@ -120,7 +120,7 @@ html = replace_exact(html, "</body>",
 # Media-tab header glass through HTML-in-Canvas (Chrome 157+). The canvas leaves cross-origin pictures
 # without CORS out, so media-tab photos and videos load with crossorigin while it is on.
 html = replace_exact(html, "</body>",
-                     f'<script type="module" src="preview-hic-media.js?v={version}"></script>\n</body>',
+                     f'<script type="module" src="preview-hic.js?v={version}"></script>\n</body>',
                      "preview media-tab HTML-in-Canvas header")
 html = replace_exact(html, '<img class="gallery-image"\n',
                      '<img class="gallery-image"${window.FrommPreviewHic?.cors||""}\n',
@@ -226,7 +226,7 @@ required = ("index.html", "web-compact-player.js", "compact-player.css",
             "web-chat-audio.js", "web-pwa.js", "sw.js",
             "preview-storage.js", "preview-artist-banner.js", "preview-artist.css",
             "preview-artist.js", "preview-nickname.js", "preview-artist-feed.js", "preview-artist-posts.js", "preview-artist-posts.css", "preview-neutral-glass.css", "web-channel-photos.js", "web-morph-menu.js",
-            "preview-hic-media.js", "vendor/liquid-glass-webgl/engine.js")
+            "preview-hic.js", "vendor/liquid-glass-webgl/engine.js")
 for filename in required:
     if not (site / filename).is_file():
         raise AssertionError(f"required PR #123 preview asset missing: {filename}")
@@ -246,6 +246,6 @@ for filename in required:
     "previewArtistFeed": "official-feed-url-discovery-only",
     "previewOfficialArtistPosts": "read-only GET /posts first page; GET /posts/{id} detail; live auth unverified",
     "previewNeutralGlass": "header-toggles-and-morph-no-color-tint",
-    "previewHicMedia": "media-tab header glass via HTML-in-Canvas (Chrome 157+), production WebGL engine 8f601f2",
+    "previewHic": "every tab drawn via HTML-in-Canvas (Chrome 157+), header glass by the production WebGL engine 8f601f2, following Settings > glass",
     "previewOpticalEngines": {"default": "meapri", "ybouane": "1.0.3", "ybouaneCommit": "2c8ff3de131fbd29e34ce389979f8d025a61c1a9"},
 }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

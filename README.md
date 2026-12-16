@@ -1,11 +1,13 @@
-# 2026-12-15 · 미디어 탭 상단바 HTML-in-Canvas 실험
+# 2026-12-16 · 모든 탭 HTML-in-Canvas 실험 (2026-12-15 미디어 탭에서 넓힘)
 
-- PC 크롬 157 이상에서 **미디어 탭에 있을 때만** 사진 목록을 화면 크기 캔버스(`<canvas content="drawable">`) 안의 스크롤 상자로 옮깁니다. 목록은 브라우저가 그 캔버스에 직접 그립니다. 클릭, 두 번 눌러 크게 보기, 글자 선택은 그대로 됩니다.
-- 상단바 유리는 운영 사이트의 WebGL 엔진(`vendor/liquid-glass-webgl/engine.js`, fromm-viewer `8f601f2`, MIT)과 같은 값을 씁니다. 다만 뒤 그림을 자바스크립트로 다시 그리지 않고 그 캔버스에서 바로 가져옵니다.
-- 크롬은 CORS 허락이 없는 다른 서버 사진을 캔버스에 그리지 않습니다. 그래서 켜져 있는 동안 미디어 탭 사진·영상을 `crossorigin`으로 불러옵니다(확장 프로그램이 허락을 붙임).
-- 끄기: 콘솔에서 `localStorage.setItem('fromm.previewHic','off')` 후 새로고침. 켜기: `localStorage.removeItem('fromm.previewHic')`. 스크롤 숫자: `FrommPreviewHic.report()`.
-- 한계: 영상의 기본 재생 막대는 캔버스에 그려지지 않습니다(크롬 개인정보 규칙). 미디어 탭에서는 페이지 대신 목록 상자가 스크롤됩니다. 다른 탭으로 가면 원래대로 돌아옵니다.
-- 파일: `overrides/preview-hic-media.js`, `test/preview-hic-media.browser.cjs`, `scripts/build-pr123-preview.py`(복사·연결), 작업 흐름 검사.
+- PC 크롬 157 이상에서 **모든 탭**(전체 대화, 미디어, 사진, 영상, 음성, 투표 등)의 목록(`#timeline`)을 화면 크기 캔버스(`<canvas content="drawable">`) 안의 상자로 옮깁니다. 목록은 브라우저가 그 캔버스에 직접 그립니다. 클릭, 두 번 눌러 크게 보기, 글자 선택, 영상 재생 막대는 그대로 됩니다(2026-12-16 사용자 Mac 확인: 영상·음성 재생, 진행 바 이동).
+- 페이지 스크롤은 그대로입니다: 목록이 있던 자리에 같은 크기의 빈 상자를 남겨 두고, 캔버스 안 상자가 페이지 스크롤을 따라갑니다. 그래서 대화의 예전 메시지 불러오기, 날짜·검색 이동, 맨 위로 버튼, 보던 위치 기억이 원래 코드 그대로 동작합니다. 페이지가 높이를 읽거나 스크롤을 옮기기 직전(`scrollHeight`, `scrollTo`, `scrollIntoView`)에 빈 상자 높이를 먼저 맞춥니다.
+- 상단바 유리는 운영 사이트의 WebGL 엔진(`vendor/liquid-glass-webgl/engine.js`, fromm-viewer `8f601f2`, MIT)과 같은 값을 쓰고, 뒤 그림은 그 캔버스에서 바로 가져옵니다.
+- 설정 > 유리 효과: `투명 유리 사용`을 끄면 원래 화면으로 돌아가고, 굴절·유리 두께·흐림·채도·색수차·유리 밝기·광택 막대가 상단바 유리에 바로 적용됩니다(운영 사이트가 패널에 쓰는 것과 같은 비율, 기본값이면 지금 모양 그대로, 밝기는 최대 0.95까지).
+- 크롬은 CORS 허락이 없는 다른 서버 사진을 캔버스에 그리지 않습니다. 그래서 켜져 있는 동안 목록 안 사진·영상(대화 사진, 이모티콘, 투표 사진 포함)을 `crossorigin`으로 불러옵니다(확장 프로그램이 허락을 붙임). 허락이 끝내 안 되는 사진은 원래 방식으로 다시 불러오고(캔버스에는 안 보임) `FrommPreviewHic.report().plainPictures`로 셉니다.
+- 끄기: 콘솔에서 `localStorage.setItem('fromm.previewHic','off')` 후 새로고침. 켜기: `localStorage.removeItem('fromm.previewHic')`. 스크롤 숫자: `FrommPreviewHic.report()`(지금 탭 `tab` 포함).
+- 확인(이 환경, Chromium 158): 같은 데이터·같은 스크롤에서 켜고 끈 화면의 미디어 카드와 대화 메시지 위치가 1px까지 같음, 메시지로 이동, 맨 위로 버튼, 설정 막대·스위치.
+- 파일: `overrides/preview-hic.js`, `test/preview-hic.browser.cjs`, `scripts/build-pr123-preview.py`(복사·연결), 작업 흐름 검사.
 
 ---
 

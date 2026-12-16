@@ -58,9 +58,9 @@ jobs:
           grep -q 'preview-glass-settings.js?v=' _site/index.html
           test -f _site/vendor/ybouane/LICENSE
           test -f _site/vendor/liquid-glass-webgl/LICENSE
-          grep -q 'preview-hic-media.js?v=' _site/index.html
+          grep -q 'preview-hic.js?v=' _site/index.html
           grep -Fq '<img class="gallery-image"${window.FrommPreviewHic?.cors||""}' _site/index.html
-          node --check _site/preview-hic-media.js
+          node --check _site/preview-hic.js
           node --check _site/vendor/liquid-glass-webgl/engine.js
           grep -Fq "saturation:100,tint:'rgba(255,255,255,0)'" _site/web-morph-menu.js
           grep -Fq 'window.FrommPreviewArtist.filterPosts(posts)' _site/index.html
@@ -114,7 +114,7 @@ jobs:
           PREVIEW_SITE_ROOT="$PWD/_site" node preview/test/artist-preview.browser.cjs
           PREVIEW_SITE_ROOT="$PWD/_site" node preview/test/preview-glass-engines.browser.cjs
           # HTML-in-Canvas needs Chrome 157+: the runner's installed Chrome, not Playwright's own Chromium.
-          PREVIEW_SITE_ROOT="$PWD/_site" PREVIEW_HIC_CHANNEL=chrome node preview/test/preview-hic-media.browser.cjs
+          PREVIEW_SITE_ROOT="$PWD/_site" PREVIEW_HIC_CHANNEL=chrome node preview/test/preview-hic.browser.cjs
 
       - name: Run operating-source unit regressions against unchanged source
         shell: bash

@@ -1,0 +1,388 @@
+/* Preview only: every tab's list drawn through HTML-in-Canvas (Chrome 157+, <canvas content="drawable">).
+ *
+ * On PC the list (#timeline: chat, media, photos, videos, voice, votes and the rest) moves into a box inside a
+ * window-sized canvas that the browser paints itself (drawElementImage; clicks, selection and video controls
+ * stay where they are drawn). Its old place keeps an empty box of the same size, so the page scrolls as before
+ * (scroll position, older messages, jumps, the scroll-to-top button) and the box inside the canvas follows the
+ * page scroll. The header's WebGL glass (the production engine, vendor/liquid-glass-webgl, card glass values)
+ * takes its picture from that canvas instead of redrawing the page in JavaScript, and follows Settings >
+ * 유리 효과 (the switch and the sliders). Pictures and videos in the list load with CORS (the extension allows
+ * the preview's origin), because the browser leaves cross-origin pictures without it out of the canvas.
+ *
+ * Turn off: localStorage.setItem('fromm.previewHic','off') and reload; on again: removeItem.
+ * Numbers while scrolling: FrommPreviewHic.report() in the console.
+ */
+import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-20261215';
+
+const probe = document.createElement('canvas');
+probe.setAttribute('content', 'drawable');
+const supported = probe.content === 'drawable' && 'drawElementImage' in CanvasRenderingContext2D.prototype;
+const pc = matchMedia('(min-width:701px) and (hover:hover) and (pointer:fine)');
+const enabled = () => localStorage.getItem('fromm.previewHic') !== 'off';
+const prefs = () => window.FrommGlassSettings?.value || null;
+const opaque = matchMedia('(prefers-reduced-transparency: reduce)'), contrast = matchMedia('(forced-colors: active)');
+const on = () => supported && enabled() && prefs()?.enabled !== false && pc.matches && !opaque.matches && !contrast.matches;
+
+// The production header's card glass values (vendor/liquid-glass-webgl/card-glass.js).
+const OPTICS = {
+  bendMode: 'radial', borderColor: '#000000', borderAlpha: 0, borderWidth: 0.95, outlineColor: '#000000', outlineAlpha: 0, outlineWidth: 0.1,
+  frostMix: 1, frostEdge: 1, saturation: 1.5, refraction: 1, bendDepth: 0.7, bendCurve: 12, dispersion: 0, magnify: 0, light: 0, cursorLight: false, shadow: 0,
+};
+const DARK = { tintColor: '#282828', tint: 0.62, borderColor: '#ffffff', borderAlpha: 0.45, outlineColor: '#000000', outlineAlpha: 0.17 };
+const TINT = 0.85, BLUR = 3;
+
+/* Settings > 유리 효과 sliders on the header glass, as production maps them for its panels (js/web-webgl-glass.js):
+ * at the defaults the header is the card glass above; 굴절 and 두께 bend up to 1.5x (down to 0.3x / 0.15x), 흐림
+ * adds frost, 채도 scales the 1.5x saturation, 색수차 adds a fringe, 유리 밝기 moves the tint by at most 0.15 (never past
+ * 0.95: some glass stays), 광택 adds a highlight. */
+function look() {
+  const p = prefs(), d = window.FrommGlassSettings?.defaults || {};
+  const base = { refraction: 1, bevel: 1, blur: BLUR, saturation: OPTICS.saturation, dispersion: 0, tint: 0, light: 0 };
+  if (!p) return base;
+  const scale = (v, def, max, low) => v <= def ? low + (1 - low) * v / def : 1 + 0.5 * (v - def) / (max - def);
+  return {
+    refraction: scale(p.refraction, d.refraction ?? 34, 80, 0.3),
+    bevel: scale(p.thickness, d.thickness ?? 28, 60, 0.15),
+    blur: BLUR + p.blur * 1.5,
+    saturation: OPTICS.saturation * p.saturation / (d.saturation || 100),
+    dispersion: 0.6 * p.chromatic / 100,
+    tint: 0.15 * clamp((p.opacity - (d.opacity ?? 28)) / 32, -1, 1),
+    light: p.specular / 30,
+  };
+}
+
+const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, gaps: [], scrolling: false, plain: 0 };
+
+const style = document.createElement('style');
+style.textContent = `
+/* Stronger than the themes' own header colours (themes.css: :root[data-fromm-theme]:not(...) :is(.viewer-header,.topbar)). */
+:root:root:root.preview-hic .viewer-header::before,:root:root:root.preview-hic .viewer-header::after{opacity:0!important}
+:root:root:root.preview-hic .viewer-header{background:transparent!important;border-color:transparent!important;box-shadow:0 16.5px 36px rgba(0,0,0,.08),0 26.4px 55.9px rgba(0,0,0,.08)!important}
+:root:root:root.preview-hic .viewer-header .topbar{background:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+/* The canvas stays put; the box inside it does not scroll by hand (the page does) and follows the page. */
+.preview-hic-stage{position:fixed;top:0;z-index:0;display:block;margin:0;padding:0;border:0}
+.preview-hic-scroll{display:block;box-sizing:border-box;overflow:hidden;overflow-anchor:none}
+.preview-hic-inner{display:block;box-sizing:content-box;margin:0;border:0}
+.preview-hic-place{display:block;overflow-anchor:none;pointer-events:none}
+`;
+document.head.append(style);
+
+/** The header's glass, drawn by the production engine from the stage canvas (no page redraw in JS). */
+function mountHeaderGlass(host, source) {
+  const engine = getGlassEngine();
+  if (!engine) return null;
+  const canvas = document.createElement('canvas');
+  canvas.setAttribute('aria-hidden', 'true');
+  canvas.dataset.glassCanvas = '';
+  Object.assign(canvas.style, { position: 'absolute', zIndex: '-1', maxWidth: 'none', pointerEvents: 'none', width: '0px', height: '0px' });
+  host.prepend(canvas);
+  const ctx = canvas.getContext('2d');
+  let w = 0, h = 0, corner = 24, surface = [1, 1, 1], color = [1, 1, 1], border = null, borderAlpha = 1, outline = null, darkGlass = false, lastFill = '';
+  const padX = 8, padTop = 10, padBottom = 10;
+  // Copies the stage canvas under page rectangle (left, top, width, height) to ctx at (dx, dy) in CSS pixels.
+  const copy = (target, left, top, width, height, dx, dy) => {
+    const d = source.getBoundingClientRect();
+    if (!d.width || !d.height) return;
+    const kx = source.width / d.width, ky = source.height / d.height;
+    const x0 = Math.max(left, d.left), y0 = Math.max(top, d.top), x1 = Math.min(left + width, d.right), y1 = Math.min(top + height, d.bottom);
+    if (x1 <= x0 || y1 <= y0) return;
+    target.drawImage(source, (x0 - d.left) * kx, (y0 - d.top) * ky, (x1 - x0) * kx, (y1 - y0) * ky, dx + x0 - left, dy + y0 - top, x1 - x0, y1 - y0);
+  };
+  const view = {
+    canvas, ctx, dirty: true, visible: true, button: false, pull: false, grow: 1,
+    step: () => false,
+    lens: (refresh) => {
+      if (refresh) {
+        w = host.offsetWidth; h = host.offsetHeight;
+        const px = parseFloat(getComputedStyle(host).borderTopLeftRadius) || 0;
+        corner = px >= Math.min(w, h) / 2 - 0.5 ? null : px;
+        const s = engine.resolveColor(surfaceColorOf(host.parentElement));
+        surface = [s[0], s[1], s[2]];
+        const lum = 0.2126 * surface[0] + 0.7152 * surface[1] + 0.0722 * surface[2];
+        const custom = getComputedStyle(host).getPropertyValue('--glass-tint').trim() || (lum > 0.5 ? '' : DARK.tintColor);
+        const t = custom ? engine.resolveColor(custom) : null;
+        const tc = t ? [t[0], t[1], t[2]] : lum > 0.5 ? [1, 1, 1] : [0, 0, 0];
+        darkGlass = 0.2126 * tc[0] + 0.7152 * tc[1] + 0.0722 * tc[2] <= 0.5;
+        color = tc;
+        const line = darkGlass ? { ...OPTICS, ...DARK } : OPTICS;
+        const bc = line.borderColor && (line.borderAlpha ?? 0) > 0 ? engine.resolveColor(line.borderColor) : null;
+        border = bc ? [bc[0], bc[1], bc[2]] : null;
+        borderAlpha = bc ? clamp((line.borderAlpha ?? 0) * bc[3]) : 1;
+        const oc = (line.outlineAlpha ?? 0) > 0 ? engine.resolveColor(line.outlineColor || '#000000') : null;
+        outline = oc ? { color: [oc[0], oc[1], oc[2]], alpha: clamp((line.outlineAlpha ?? 0) * oc[3]) } : null;
+      }
+      if (w < 2 || h < 2) return null;
+      const rect = host.getBoundingClientRect();
+      const unit = h / DESIGN_HEIGHT;
+      const bevel = lerp(DESIGN_HEIGHT * 0.42, 62, 0);
+      const radius = corner === null ? 999 : corner;
+      const L = look();
+      const o = { ...OPTICS, refraction: L.refraction, bevel: L.bevel, saturation: L.saturation, dispersion: L.dispersion, light: L.light };
+      const strength = Math.max(clamp(o.light ?? 1, 0, 3), 1e-4);
+      return {
+        left: -padX - host.clientLeft, top: -padTop - host.clientTop, width: w + 2 * padX, height: h + padTop + padBottom,
+        unit, cx: padX + w / 2, cy: padTop + h / 2, hx: w / 2, hy: h / 2, radius, bodyX: 0,
+        bevel: (corner === null ? bevel : Math.min(bevel, (radius / unit) * 1.2)) * Math.max(0.05, o.bevel ?? 1),
+        band: corner === null ? undefined : bevel * 0.35 * Math.max(0.05, o.bendDepth ?? 1),
+        shadow: (0.12 * 0.55 * Math.max(0, o.shadow ?? 1)) / strength,
+        shadowSoftness: 34 * 0.6 * Math.max(0.05, o.shadowSoftness ?? 1),
+        shadowOffset: 22 * 0.5 * Math.max(0, o.shadowOffset ?? 1),
+        shadowFlush: o.shadowFlush, strength,
+        tune: { rim: o.rim, rimWidth: o.rimWidth, fresnel: o.fresnel, inner: o.inner, reflection: o.reflection, caustic: o.caustic, mirror: o.mirror, bendCurve: o.bendCurve, bendDepth: o.bendDepth, saturation: o.saturation, frostEdge: o.frostEdge },
+        color, border: border || undefined, borderAlpha, borderWidth: o.borderWidth,
+        outline: outline ? { ...outline, width: Math.max(0, o.outlineWidth ?? 1) } : undefined,
+        surface, edgeClear: 0.2, cursorLight: false, pointerLight: true,
+        reflection: {
+          height: h, live: false,
+          paint: (around, reach) => {
+            const r = host.getBoundingClientRect();
+            around.fillStyle = rgbCss(surface);
+            around.fillRect(-reach, -reach, w + 2 * padX + 2 * reach, h + padTop + padBottom + 2 * reach);
+            copy(around, r.left - padX - reach, r.top - padTop - reach, w + 2 * padX + 2 * reach, h + padTop + padBottom + 2 * reach, -reach, -reach);
+          },
+        },
+        refraction: {
+          paint: (back) => {
+            const t0 = performance.now();
+            back.translate(padX, padTop);
+            const fill = rgbCss(surface);
+            lastFill = fill;
+            back.fillStyle = fill;
+            back.fillRect(-padX, -padTop, w + 2 * padX, h + padTop + padBottom);
+            const r = host.getBoundingClientRect();
+            copy(back, r.left - padX, r.top - padTop, w + 2 * padX, h + padTop + padBottom, -padX, -padTop);
+            stats.pictures++; stats.pictureMs = (stats.pictureMs || 0) + performance.now() - t0;
+            return true;
+          },
+          refract: 44 * Math.max(0, o.refraction), magnify: 0, dispersion: o.dispersion,
+          blurCenter: 0.35, blurEdge: 2.2,
+          frost: clamp((darkGlass ? DARK.tint : TINT) + L.tint, 0, 0.95), blur: L.blur, blurMix: o.frostMix,
+          radial: 0.065 * Math.max(0, o.refraction),
+        },
+        screenX: rect.left + rect.width / 2, screenY: rect.top + rect.height / 2, scale: 1,
+      };
+    },
+    drawn: () => {}, lost: () => {},
+  };
+  const ro = new ResizeObserver(() => { view.dirty = true; engine.wake(); });
+  ro.observe(host);
+  const onTheme = () => { view.dirty = true; engine.wake(); };
+  addEventListener('fromm-theme-change', onTheme);
+  // A slider moves the glass while it is held.
+  const unlook = window.FrommGlassSettings?.subscribe?.(() => { view.dirty = true; view.repaint = true; engine.wake(); });
+  engine.add(view);
+  return {
+    view,
+    redraw() { view.repaint = true; engine.wake(); },
+    stop() { engine.remove(view); ro.disconnect(); removeEventListener('fromm-theme-change', onTheme); unlook?.(); canvas.remove(); },
+  };
+}
+
+let stage = null;
+
+/* The page reads its height and moves its scroll right after drawing new messages (the jump to a message, the
+ * latest message, older messages above): the empty box takes the list's new height first, before the
+ * ResizeObserver would. A jump into view inside the list moves the page there at once. */
+const heightOf = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+const topOf = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+const docHeight = () => heightOf.get.call(document.documentElement);
+const pageBox = (el) => el === document.documentElement || el === document.body;
+const pageTo = window.scrollTo.bind(window);
+const fresh = () => { if (stage) stage.fit(); };
+// After an instant move the list is where the page is at once (code right after reads its boxes).
+const after = () => { if (stage) stage.follow(); };
+Object.defineProperty(Element.prototype, 'scrollHeight', { ...heightOf, get() { if (stage && pageBox(this)) fresh(); return heightOf.get.call(this); } });
+Object.defineProperty(Element.prototype, 'scrollTop', { ...topOf, set(v) { if (stage && pageBox(this)) { fresh(); topOf.set.call(this, v); after(); } else topOf.set.call(this, v); } });
+for (const name of ['scrollTo', 'scroll', 'scrollBy']) {
+  const move = window[name];
+  window[name] = function (...args) { fresh(); const out = move.apply(this, args); after(); return out; };
+}
+for (const name of ['scrollIntoView', 'scrollIntoViewIfNeeded']) {
+  const into = Element.prototype[name];
+  if (!into) continue;
+  Element.prototype[name] = function (...args) {
+    const s = stage;
+    if (!s || !s.scroller.contains(this)) return into.apply(this, args);
+    s.fit();
+    const out = into.apply(this, args);
+    s.carry();
+    return out;
+  };
+}
+
+function frames() {
+  // Frame gaps while the page scrolls (until 300ms after the last scroll event).
+  if (stats.scrolling) return;
+  stats.scrolling = true;
+  let last = 0;
+  const tick = (now) => {
+    if (last) stats.gaps.push(now - last);
+    last = now;
+    if (stats.gaps.length > 2000) stats.gaps.splice(0, stats.gaps.length - 2000);
+    if (stage && performance.now() - stage.scrolledAt < 300) requestAnimationFrame(tick); else stats.scrolling = false;
+  };
+  requestAnimationFrame(tick);
+}
+
+const PICTURES = 'img:not([crossorigin]),video:not([crossorigin])';
+function cors(root) {
+  // Pictures the page made before this module ran, or without the gallery's own attribute (chat photos,
+  // emoticons, vote photos, replay covers): the canvas would leave them out without CORS.
+  const list = root.matches?.(PICTURES) ? [root] : [];
+  if (root.querySelectorAll) list.push(...root.querySelectorAll(PICTURES));
+  for (const el of list) {
+    if (el.dataset.hicPlain !== undefined) continue;
+    el.dataset.hicCors = '';
+    el.crossOrigin = 'anonymous';
+    if (el instanceof HTMLVideoElement && el.getAttribute('src')) el.load();
+  }
+}
+function plain(e) {
+  // A server that refuses CORS: load the picture as before (the canvas leaves it out; counted in report()).
+  const el = e.target;
+  if (!(el instanceof HTMLImageElement || el instanceof HTMLVideoElement) || el.dataset.hicCors === undefined || el.dataset.hicPlain !== undefined) return;
+  el.dataset.hicPlain = '';
+  el.removeAttribute('crossorigin');
+  stats.plain++;
+  if (el instanceof HTMLImageElement) { const src = el.getAttribute('src'); if (src) el.src = src; } else el.load();
+}
+
+function activate() {
+  const tl = document.querySelector('#timeline'), header = document.querySelector('.viewer-header'), main = tl?.parentElement;
+  if (!tl || !header || !main) return;
+  const canvas = document.createElement('canvas');
+  canvas.setAttribute('content', 'drawable');
+  canvas.className = 'preview-hic-stage';
+  const scroller = document.createElement('div');
+  scroller.className = 'preview-hic-scroll';
+  scroller.setAttribute('drawable', '');
+  // The spacing lives on an inner box: the box drawn stays exactly the canvas size (it is drawn to fit).
+  const inner = document.createElement('div');
+  inner.className = 'preview-hic-inner';
+  scroller.append(inner);
+  canvas.append(scroller);
+  const place = document.createElement('div');
+  place.className = 'preview-hic-place';
+  place.setAttribute('aria-hidden', 'true');
+  const ctx = canvas.getContext('2d');
+  const s = stage = { tl, header, main, canvas, scroller, place, ctx, card: null, scrolledAt: 0, expect: 0, observers: [] };
+  const root = document.documentElement;
+  // The box inside the canvas shows the page as it is scrolled (it cannot be scrolled by hand: the page is).
+  const follow = () => {
+    if (Math.abs(scroller.scrollTop - scrollY) >= 0.5) scroller.scrollTop = scrollY;
+    s.expect = scroller.scrollTop;
+  };
+  // The list keeps the width it has in the main column, at the height its empty box has on the page.
+  const fit = () => {
+    if (stage !== s) return;
+    const vw = root.clientWidth, vh = root.clientHeight;
+    const ms = getComputedStyle(main), ts = getComputedStyle(tl), m = main.getBoundingClientRect();
+    const left = Math.max(0, Math.round(m.left + parseFloat(ms.borderLeftWidth)));
+    const width = Math.max(0, vw - left);
+    // A positioned canvas keeps its own size (it does not stretch between left/right, top/bottom).
+    Object.assign(canvas.style, { left: left + 'px', width: width + 'px', height: vh + 'px' });
+    const mt = parseFloat(ts.marginTop) || 0, mb = parseFloat(ts.marginBottom) || 0, th = tl.offsetHeight;
+    Object.assign(place.style, { height: th + 'px', marginTop: mt + 'px', marginBottom: mb + 'px' });
+    const top = place.getBoundingClientRect().top + scrollY;
+    const pl = m.left + parseFloat(ms.borderLeftWidth) + parseFloat(ms.paddingLeft) - left;
+    const column = main.clientWidth - parseFloat(ms.paddingLeft) - parseFloat(ms.paddingRight);
+    Object.assign(inner.style, {
+      paddingLeft: pl + 'px', paddingRight: Math.max(0, width - pl - column) + 'px',
+      paddingTop: Math.max(0, top - mt) + 'px',
+      // A window of slack below: the box can always reach the page's scroll position.
+      paddingBottom: Math.max(0, docHeight() - (top + th + mb)) + vh + 'px',
+    });
+  };
+  s.fit = fit;
+  s.follow = follow;
+  // The box moved by a jump into view: the page goes there at once (code right after reads scrollY).
+  s.carry = () => {
+    if (Math.abs(scroller.scrollTop - s.expect) < 1) return;
+    pageTo(scrollX, scroller.scrollTop);
+    follow();
+  };
+  main.insertBefore(place, tl);
+  main.insertBefore(canvas, place);
+  inner.append(tl);
+  root.classList.add('preview-hic');
+  cors(tl);
+  const size = new ResizeObserver(([entry]) => {
+    const box = entry.devicePixelContentBoxSize?.[0];
+    const cw = entry.contentRect.width, ch = entry.contentRect.height;
+    scroller.style.width = cw + 'px'; scroller.style.height = ch + 'px';
+    canvas.width = box ? box.inlineSize : Math.round(cw * devicePixelRatio);
+    canvas.height = box ? box.blockSize : Math.round(ch * devicePixelRatio);
+    follow();
+  });
+  size.observe(canvas, { box: 'device-pixel-content-box' });
+  const refit = () => { fit(); follow(); };
+  const boxes = new ResizeObserver(refit);
+  for (const el of [tl, header, main, document.body]) boxes.observe(el);
+  addEventListener('resize', refit);
+  const onScroll = () => { follow(); s.scrolledAt = performance.now(); frames(); };
+  addEventListener('scroll', onScroll, { passive: true });
+  // Something scrolled the box itself (a jump into view, focus, find in page): the page follows.
+  scroller.addEventListener('scroll', s.carry, { passive: true });
+  const pictures = new MutationObserver((records) => { for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) cors(n); });
+  pictures.observe(tl, { childList: true, subtree: true });
+  scroller.addEventListener('error', plain, true);
+  s.observers.push(() => size.disconnect(), () => boxes.disconnect(), () => pictures.disconnect(),
+    () => removeEventListener('resize', refit), () => removeEventListener('scroll', onScroll));
+  canvas.onpaint = () => {
+    const t0 = performance.now();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawElementImage(scroller, 0, 0, canvas.width, canvas.height);
+    stats.paints++; stats.drawMs += performance.now() - t0;
+    s.card?.redraw();
+  };
+  refit();
+  s.card = mountHeaderGlass(header, canvas);
+  canvas.requestPaint?.();
+  stats.active = true;
+}
+
+function deactivate() {
+  const s = stage;
+  if (!s) return;
+  stage = null;
+  const y = scrollY;
+  s.card?.stop();
+  for (const stop of s.observers) stop();
+  if (s.place.isConnected) s.place.replaceWith(s.tl); else s.main.append(s.tl);
+  s.canvas.remove();
+  document.documentElement.classList.remove('preview-hic');
+  pageTo(scrollX, y);
+  stats.active = false;
+}
+
+function sync() {
+  const tl = document.querySelector('#timeline');
+  // The page put another list in place, or took ours out: start again with what is there.
+  if (stage && (tl !== stage.tl || !stage.scroller.contains(tl) || !stage.place.isConnected)) deactivate();
+  const want = on() && !!tl;
+  if (want && !stage) activate();
+  else if (!want && stage) deactivate();
+}
+
+document.addEventListener('click', () => queueMicrotask(sync));
+for (const q of [pc, opaque, contrast]) q.addEventListener('change', sync);
+// Settings > 유리 효과 > 투명 유리 사용: off puts the page back as it was.
+let listening = false;
+const listen = () => { if (listening || !window.FrommGlassSettings?.subscribe) return; listening = true; window.FrommGlassSettings.subscribe(sync); sync(); };
+listen();
+if (!listening) addEventListener('load', listen, { once: true });
+new MutationObserver(sync).observe(document.querySelector('main') || document.body, { childList: true });
+sync();
+
+const pct = (list, p) => { if (!list.length) return 0; const a = [...list].sort((x, y) => x - y); return +a[Math.min(a.length - 1, Math.floor(p * a.length))].toFixed(1); };
+window.FrommPreviewHic = {
+  supported, stats,
+  get on() { return !!stage; },
+  // Read by the gallery card template (build script): CORS for media photos and videos.
+  get cors() { return on() ? ' crossorigin="anonymous"' : ''; },
+  report() {
+    const g = stats.gaps;
+    return { supported, active: !!stage, tab: typeof state === 'undefined' ? '' : state.filter, plainPictures: stats.plain, paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0, headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0, frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over50ms: g.filter((x) => x > 50).length };
+  },
+  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = 0; stats.gaps.length = 0; },
+};

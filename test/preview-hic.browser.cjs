@@ -1,0 +1,172 @@
+'use strict';
+// Every tab through HTML-in-Canvas (overrides/preview-hic.js), synthetic photos and messages only.
+//   PREVIEW_SITE_ROOT=_site node test/preview-hic.browser.cjs
+//   PREVIEW_HIC_CHANNEL=chrome uses the installed Chrome (the feature needs Chrome 157+).
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
+const {chromium} = require('playwright');
+const root = path.resolve(process.env.PREVIEW_SITE_ROOT || '_site');
+const prefix = '/fromm-viewer-preview/';
+const types = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
+const hue = i => (i * 37) % 360;
+const photo = i => `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="hsl(${hue(i)},70%,50%)"/></svg>`;
+
+async function serve() {
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://localhost').pathname;
+    if (!pathname.startsWith(prefix)) return res.writeHead(404).end();
+    const file = path.resolve(root, decodeURIComponent(pathname.slice(prefix.length)) || 'index.html');
+    if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return res.writeHead(404).end();
+    res.setHeader('Content-Type', types[path.extname(file)] || 'application/octet-stream');
+    res.end(fs.readFileSync(file));
+  });
+  await new Promise(resolve => server.listen(0, resolve));
+  return {url:`http://127.0.0.1:${server.address().port}${prefix}`, close:() => new Promise(resolve => server.close(resolve))};
+}
+async function open(context, url) {
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('https://big.test/**', route => route.fulfill({contentType:'image/svg+xml', headers:{'access-control-allow-origin':'*'}, body:photo(+new URL(route.request().url()).searchParams.get('i'))}));
+  await page.goto(url);
+  await page.evaluate(() => {setActiveAuth('synthetic','synthetic','synthetic');hideLoginGate();});
+  await page.waitForTimeout(800);
+  await page.evaluate(() => {
+    const t0 = 1791534600000;
+    state.messages = Array.from({length:120}, (_, i) => ({messageId:'p'+i, type:'image', userType:'star', content:'https://big.test/p.jpg?i='+i, createdAt:t0-i*60000}));
+    state.chatMessages = state.messages; state.filter = 'media'; render();
+  });
+  return {page, errors};
+}
+const boxesAt = (page, y) => page.evaluate(async (y) => {
+  scrollTo(0, y);
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return {y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
+    cards: [...document.querySelectorAll('#timeline .media-card')].slice(8, 12).map(e => {const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);})};
+}, y);
+const chat = (page) => page.evaluate(() => {
+  const t0 = 1791534600000;
+  const messages = Array.from({length:400}, (_, i) => i === 383
+    ? {messageId:'c'+i, userType:'star', type:'image', content:'https://big.test/c.jpg?i=0', createdAt:t0+i*1000}
+    : {messageId:'c'+i, userType:i % 5 ? 'star' : 'fan', type:'text', content:'합성 대화 '+i, createdAt:t0+i*1000});
+  state.messages = messages; state.chatMessages = messages; state.chatHistoryComplete = true; state.chatAutoTopPending = false;
+  state.filter = 'all'; renderChatWindow(filteredMessages(), 390);
+});
+const chatBoxes = (page) => page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
+  boxes: ['c360', 'c370', 'c380'].map(id => {const r = document.querySelector(`.msg[data-message-id="${id}"]`)?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null;})}));
+(async () => {
+  const server = await serve();
+  const channel = process.env.PREVIEW_HIC_CHANNEL || undefined;
+  const browser = await chromium.launch({channel, args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+  try {
+    const context = await browser.newContext({viewport:{width:1440,height:900}, serviceWorkers:'block'});
+    const {page, errors} = await open(context, server.url);
+    const supported = await page.evaluate(() => window.FrommPreviewHic?.supported);
+    if (!supported) {
+      // Older browsers keep every tab exactly as before.
+      assert.equal(await page.locator('.preview-hic-stage').count(), 0);
+      assert.equal(await page.evaluate(() => document.querySelector('#timeline').parentElement.classList.contains('main')), true);
+      assert.deepEqual(errors, []);
+      console.log(`HTML-in-Canvas unsupported in ${browser.version()}: tabs unchanged (stage checks skipped)`);
+      return;
+    }
+    await page.waitForFunction(() => window.FrommPreviewHic.on && document.querySelector('.viewer-header [data-glass-canvas]'));
+    assert.equal(await page.evaluate(() => document.querySelector('#timeline').closest('canvas[content="drawable"] > .preview-hic-scroll[drawable]') !== null), true, 'list inside the drawable canvas');
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('#timeline img.gallery-image')].every(img => img.crossOrigin === 'anonymous')), true, 'media photos load with CORS');
+    // The browser paints the gallery into the canvas, photos included (once the photo has loaded and faded in;
+    // a slow runner first shows the card's dark placeholder).
+    await page.waitForFunction(() => document.querySelector('#timeline img.gallery-image')?.complete);
+    const sample = (selector) => {
+      const canvas = document.querySelector('.preview-hic-stage'), img = document.querySelector(selector);
+      const c = canvas.getBoundingClientRect(), r = img.getBoundingClientRect(), k = canvas.width / c.width;
+      const [red, green, blue, alpha] = canvas.getContext('2d').getImageData((r.left + r.width / 2 - c.left) * k, (r.top + r.height / 2 - c.top) * k, 1, 1).data;
+      return {red, green, blue, alpha};
+    };
+    await page.waitForFunction(`(${sample})('#timeline img.gallery-image').red > 150`, null, {timeout:10000}).catch(() => {});
+    const painted = await page.evaluate(sample, '#timeline img.gallery-image');
+    assert.equal(painted.alpha, 255, 'photo pixels drawn');
+    assert.ok(painted.red > 150 && painted.green < 120 && painted.blue < 120, `first photo is red in the canvas: ${JSON.stringify(painted)}`);
+    // A dark theme's own header colours do not cover the glass (its top row was opaque in classic).
+    const rows = await page.evaluate(() => {
+      document.documentElement.dataset.frommTheme = 'classic';
+      return ['.viewer-header', '.viewer-header .topbar'].map(s => getComputedStyle(document.querySelector(s)).backgroundColor);
+    });
+    assert.deepEqual(rows, ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], 'header rows stay clear over the glass in the dark theme');
+    // The page itself scrolls (wheel over the list); the list in the canvas follows, the canvas and the header
+    // glass are redrawn.
+    await page.evaluate(() => FrommPreviewHic.reset());
+    await page.mouse.move(700, 600);
+    for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 240); await page.waitForTimeout(60); }
+    await page.waitForTimeout(400);
+    const after = await page.evaluate(() => ({y:scrollY, top:document.querySelector('.preview-hic-scroll').scrollTop, report:FrommPreviewHic.report()}));
+    assert.ok(after.y > 600 && Math.abs(after.top - after.y) < 1, `page scrolled and the list followed: ${after.y} / ${after.top}`);
+    assert.ok(after.report.paints >= 3 && after.report.headerPictures >= 3, `canvas and header redrawn: ${JSON.stringify(after.report)}`);
+    // Clicks land on what is drawn: double-clicking a photo opens the enlarged view.
+    const box = await page.evaluate(() => {
+      const img = [...document.querySelectorAll('#timeline img.gallery-image')].find(el => el.getBoundingClientRect().top > 300);
+      const r = img.getBoundingClientRect();
+      return {x:r.left + r.width / 2, y:r.top + r.height / 2};
+    });
+    await page.mouse.dblclick(box.x, box.y);
+    await page.waitForFunction(() => document.querySelector('#imageLightbox')?.classList.contains('open'));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#imageLightbox')?.classList.contains('open'));
+    await page.evaluate(() => {document.documentElement.dataset.frommTheme = 'glow';});
+    const mediaOn = await boxesAt(page, 1500);
+    // The scroll-to-top button moves the page (and so the list) back to the top.
+    await page.evaluate(() => document.querySelector('#scrollTopBtn').click());
+    await page.waitForFunction(() => scrollY < 1 && document.querySelector('.preview-hic-scroll').scrollTop < 1, null, {timeout:5000});
+    // Other tabs stay in the canvas: photos only, then the conversation.
+    await page.evaluate(() => {state.filter = 'image'; render();});
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => !!document.querySelector('#timeline').closest('.preview-hic-scroll')), true, 'photo tab inside the canvas');
+    await chat(page);
+    await page.waitForTimeout(800);
+    assert.equal(await page.evaluate(() => !!document.querySelector('#timeline .msg') && !!document.querySelector('#timeline').closest('.preview-hic-scroll')), true, 'conversation inside the canvas');
+    const chatOn = await chatBoxes(page);
+    // A chat photo gets CORS too, and is drawn.
+    assert.equal(await page.evaluate(() => document.querySelector('.msg[data-message-id="c383"] img')?.crossOrigin), 'anonymous', 'chat photo loads with CORS');
+    // A jump to a message (as search and date jumps do) moves the page at once, the message in view.
+    const jump = await page.evaluate(() => {
+      const el = document.querySelector('.msg[data-message-id="c300"]');
+      const y0 = scrollY;
+      el.scrollIntoView({block:'center'});
+      const r = el.getBoundingClientRect();
+      return {moved: Math.abs(scrollY - y0) > 100, follows: Math.abs(document.querySelector('.preview-hic-scroll').scrollTop - scrollY) < 1, centre: Math.round(r.top + r.height / 2)};
+    });
+    assert.ok(jump.moved && jump.follows && Math.abs(jump.centre - 450) < 60, `jump into view: ${JSON.stringify(jump)}`);
+    assert.deepEqual(errors, []);
+    // Settings > 유리 효과: a slider redraws the header glass; the switch puts the page back and brings the canvas again.
+    await chat(page);
+    await page.waitForTimeout(500);
+    const pictures = await page.evaluate(() => FrommPreviewHic.report().headerPictures);
+    await page.evaluate(() => FrommGlassSettings.set({refraction:80, opacity:60}, {immediate:true}));
+    await page.waitForFunction((n) => FrommPreviewHic.report().headerPictures > n, pictures, {timeout:5000});
+    await page.evaluate(() => FrommGlassSettings.reset());
+    await page.evaluate(() => FrommGlassSettings.set({enabled:false}, {immediate:true}));
+    await page.waitForFunction(() => !window.FrommPreviewHic.on);
+    assert.equal(await page.evaluate(() => document.querySelector('#timeline').parentElement.classList.contains('main') && !document.querySelector('.preview-hic-stage') && !document.documentElement.classList.contains('preview-hic')), true, 'glass off: list back in the page');
+    await page.evaluate(() => FrommGlassSettings.set({enabled:true}, {immediate:true}));
+    await page.waitForFunction(() => window.FrommPreviewHic.on);
+    assert.deepEqual(errors, []);
+    // Off switch: every tab as before, and the same boxes at the same scroll (the canvas changes no layout).
+    await page.evaluate(() => localStorage.setItem('fromm.previewHic', 'off'));
+    await page.close();
+    const off = await open(context, server.url);
+    await off.page.waitForTimeout(500);
+    assert.equal(await off.page.locator('.preview-hic-stage').count(), 0);
+    assert.equal(await off.page.evaluate(() => document.querySelector('#timeline img.gallery-image')?.hasAttribute('crossorigin')), false);
+    assert.deepEqual(await boxesAt(off.page, 1500), mediaOn, 'media boxes as without the canvas');
+    // The same steps as above before the conversation: back to the top, photos tab.
+    await off.page.evaluate(() => {scrollTo(0, 0); state.filter = 'image'; render();});
+    await off.page.waitForTimeout(300);
+    await chat(off.page);
+    await off.page.waitForTimeout(800);
+    const chatOff = await chatBoxes(off.page);
+    assert.deepEqual(chatOff, chatOn, 'conversation opens at the same place, same boxes');
+    assert.deepEqual(off.errors, []);
+    console.log(`preview HTML-in-Canvas every tab ok in ${browser.version()}: ${JSON.stringify(after.report)}`);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+})().catch(error => {console.error(error);process.exit(1);});
