@@ -42,13 +42,20 @@ async function open(context, url) {
   return {page, errors};
 }
 // Card boxes with the page at y (a slow runner was still finishing the earlier wheel scroll: move again until the
-// page stays at y).
+// page stays at y). Every card first: the gallery adds a batch while its end is within 5000px of the screen, and
+// cards grow as their photos load, so how many there are at y depends on when the photos above loaded (a runner
+// once stopped a batch short at y without the canvas). At the bottom until the page stops growing, all of them.
 const boxesAt = async (page, y) => {
+  for (let i = 0, still = 0, last = -1; i < 40 && still < 3; i++) {
+    const height = await page.evaluate(async () => {scrollTo(0, document.documentElement.scrollHeight); await new Promise(r => setTimeout(r, 250)); return document.documentElement.scrollHeight;});
+    still = height === last ? still + 1 : 0;
+    last = height;
+  }
   for (let i = 0, still = 0; i < 30 && still < 2; i++) {
     const at = await page.evaluate(async (y) => {scrollTo(0, y); await new Promise(r => setTimeout(r, 150)); return Math.round(scrollY);}, y);
     still = at === y ? still + 1 : 0;
   }
-  return page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
+  return page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight, count: document.querySelectorAll('#timeline .media-card').length,
     cards: [...document.querySelectorAll('#timeline .media-card')].slice(8, 12).map(e => {const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);})}));
 };
 const chat = (page) => page.evaluate(() => {
