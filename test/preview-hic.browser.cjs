@@ -58,14 +58,27 @@ const boxesAt = async (page, y) => {
   return page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight, count: document.querySelectorAll('#timeline .media-card').length,
     cards: [...document.querySelectorAll('#timeline .media-card')].slice(8, 12).map(e => {const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);})}));
 };
-const chat = (page) => page.evaluate(() => {
+// Production draws chat rows lazily (index.html: .msg{content-visibility:auto; contain-intrinsic-size:80px}): a row far
+// from the screen counts as 80px until it comes within about 1.5 screens, then takes its height (67.6px here). A row
+// right at the edge of that zone settles either way depending on timing, and the page moves to keep its place: runs
+// on the runner had three or four such rows 12.4px taller on one side (37 and 49px apart), with or without the
+// canvas alike. The exact comparisons draw every row (steady); the lazy zone itself is checked apart, away from its edge.
+const chat = (page, steady = true) => page.evaluate((steady) => {
+  let rows = document.querySelector('#test-steady-rows');
+  if (steady && !rows) {
+    rows = document.createElement('style');
+    rows.id = 'test-steady-rows';
+    rows.textContent = '.msg{content-visibility:visible!important}';
+    document.head.append(rows);
+  }
+  if (!steady) rows?.remove();
   const t0 = 1791534600000;
   const messages = Array.from({length:400}, (_, i) => i === 383
     ? {messageId:'c'+i, userType:'star', type:'image', content:'https://big.test/c.jpg?i=0', createdAt:t0+i*1000}
     : {messageId:'c'+i, userType:i % 5 ? 'star' : 'fan', type:'text', content:'합성 대화 '+i, createdAt:t0+i*1000});
   state.messages = messages; state.chatMessages = messages; state.chatHistoryComplete = true; state.chatAutoTopPending = false;
   state.filter = 'all'; renderChatWindow(filteredMessages(), 390);
-});
+}, steady);
 // Every row of the list with its page position and size, to name the first one that differs.
 const listRows = (page) => page.evaluate(() => {
   const tl = document.querySelector('#timeline'), t = tl.getBoundingClientRect();
@@ -254,9 +267,18 @@ const dropGlass = async (page) => {
     });
     assert.ok(jump.moved && jump.follows && Math.abs(jump.centre - 450) < 60, `jump into view: ${JSON.stringify(jump)}`);
     assert.deepEqual(errors, []);
+    // Production's lazy rows, as drawn through the canvas: real height within about 1.5 screens of the view (as
+    // without the canvas), the 80px stand-in further away (the box the size of the window does not cut that zone).
+    await chat(page, false);
+    const lazyRows = () => {
+      const rows = [...document.querySelectorAll('#timeline .msg:not(.chat-rich-message)')];
+      const above = (lo, hi) => rows.find(e => {const b = e.getBoundingClientRect().bottom; return b < -lo && b > -hi;});
+      return [above(300, 900), above(2400, 4000)].map(e => e ? Math.round(e.getBoundingClientRect().height * 10) / 10 : null);
+    };
+    await page.waitForFunction(`(${lazyRows})()[0] < 75`, null, {timeout:5000}).catch(() => {});
+    const lazy = await page.evaluate(lazyRows);
+    assert.ok(lazy[0] !== null && lazy[0] < 75 && lazy[1] === 80, `rows near the view drawn, far ones lazy, through the canvas: ${JSON.stringify(lazy)}`);
     // Settings > 유리 효과: a slider redraws the header glass; the switch puts the page back and brings the canvas again.
-    await chat(page);
-    await page.waitForTimeout(500);
     const pictures = await page.evaluate(() => FrommPreviewHic.report().headerPictures);
     await page.evaluate(() => FrommGlassSettings.set({refraction:80, opacity:60}, {immediate:true}));
     await page.waitForFunction((n) => FrommPreviewHic.report().headerPictures > n, pictures, {timeout:5000});
