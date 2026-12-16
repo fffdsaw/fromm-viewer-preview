@@ -18,18 +18,18 @@ concurrency:
 
 jobs:
   build:
-    name: Verify latest-source Artist preview (deploy only preview main)
+    name: Verify the production-based preview (deploy only preview main)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment:
       name: github-pages
       url: https://fffdsaw.github.io/fromm-viewer-preview/
     steps:
-      - name: Checkout pinned current operating source READ ONLY
+      - name: Checkout pinned production source READ ONLY
         uses: actions/checkout@v4
         with:
           repository: fffdsaw/fromm-viewer
-          ref: a21ced8d34bab7b4d3d7662babb106cbd144cad3
+          ref: 7b38ba7e46db9371f16820798c96b82fcf51fce6
           fetch-depth: 0
           persist-credentials: false
           path: upstream
@@ -44,79 +44,47 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 preview/scripts/build-pr123-preview.py upstream _site "$GITHUB_SHA"
-          python3 -m json.tool _site/pr123-build.json >/dev/null
+          python3 preview/scripts/build-preview.py upstream _site "$GITHUB_SHA"
+          python3 -m json.tool _site/preview-build.json >/dev/null
           python3 -m json.tool _site/manifest.webmanifest >/dev/null
-          grep -q 'a21ced8d34bab7b4d3d7662babb106cbd144cad3' _site/pr123-build.json
-          grep -q 'fromm-preview-conversations-v1' _site/web-conversation-core.js
-          grep -q 'fromm-viewer-preview/' _site/web-pwa.js
+          grep -q '7b38ba7e46db9371f16820798c96b82fcf51fce6' _site/preview-build.json
+          grep -q 'fromm-preview-conversations-v1' _site/js/web-conversation-core.js
+          grep -q 'fromm-preview-save-folders' _site/js/web-save-folder.js
+          grep -q 'fromm.preview.v1::' _site/js/web-conversation.js
+          grep -q 'fromm-viewer-preview/' _site/js/web-pwa.js
           grep -q 'fromm-viewer-preview-public-art-' _site/sw.js
           grep -q 'preview-storage.js?v=' _site/index.html
-          grep -q 'preview-artist.js?v=' _site/index.html
-          grep -q 'preview-artist-posts.js?v=' _site/index.html
-          grep -q 'preview-neutral-glass.css?v=' _site/index.html
-          grep -q 'preview-glass-settings.js?v=' _site/index.html
-          test -f _site/vendor/ybouane/LICENSE
-          test -f _site/vendor/liquid-glass-webgl/LICENSE
+          grep -q 'preview-observe.js?v=' _site/index.html
+          grep -q 'preview-banner.js?v=' _site/index.html
           grep -q 'preview-hic.js?v=' _site/index.html
-          grep -Fq '<img class="gallery-image"${window.FrommPreviewHic?.cors||""}' _site/index.html
-          node --check _site/preview-hic.js
-          node --check _site/vendor/liquid-glass-webgl/engine.js
-          grep -Fq "saturation:100,tint:'rgba(255,255,255,0)'" _site/web-morph-menu.js
-          grep -Fq 'window.FrommPreviewArtist.filterPosts(posts)' _site/index.html
-          for file in web-glass.js web-morph-menu.js web-clear-controls.js web-channel-photos.js preview-artist.js preview-artist-feed.js preview-artist-posts.js preview-nickname.js preview-artist-banner.js preview-storage.js web-conversation.js web-conversation-core.js web-pwa.js sw.js; do
-            test -f "_site/$file"
-            node --check "_site/$file"
+          grep -Fq "classList.contains('preview-hic')" _site/js/web-card-glass.js
+          grep -q 'fromm-preview-painted' _site/vendor/liquid-glass-webgl/lens-glass.js
+          grep -q 'fromm-preview-painted' _site/vendor/liquid-glass-webgl/card-glass.js
+          grep -q 'radialSplit' _site/vendor/liquid-glass-webgl/engine.js
+          test -f _site/vendor/liquid-glass-webgl/LICENSE
+          test -f _site/vendor/meapri/liquid-glass.js
+          test ! -e _site/vendor/ybouane
+          for file in _site/*.js _site/js/*.js _site/vendor/liquid-glass-webgl/*.js; do
+            node --check "$file"
           done
-
-      - name: Verify Artist feed source parsing without any live API requests
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test preview/test/preview-artist-feed.test.cjs
-
-      - name: Verify preview Artist filter selection independent of photo backend
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test preview/test/preview-artist-filter.test.cjs
-
-      - name: Verify preview-only official Artist read-only list and media schema
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test preview/test/preview-artist-posts.test.cjs
-
-      - name: Verify untinted preview header and morphing glass material
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test preview/test/preview-neutral-glass.test.cjs
-
-      - name: Test preview fan nickname formatting and original data preservation
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test preview/test/preview-nickname.test.cjs
 
       - name: Install isolated browser tooling
         shell: bash
         run: |
           set -euo pipefail
           cd preview
-          npm install --no-save --package-lock=false playwright@1.62.1 axe-core@4.14.0
+          npm install --no-save --package-lock=false playwright@1.62.1
           npx playwright install --with-deps chromium
 
-      - name: Test preview-only Artist and storage isolation
+      - name: Test preview build, storage isolation and HTML-in-Canvas
         shell: bash
         run: |
           set -euo pipefail
-          PREVIEW_SITE_ROOT="$PWD/_site" node preview/test/artist-preview.browser.cjs
-          PREVIEW_SITE_ROOT="$PWD/_site" node preview/test/preview-glass-engines.browser.cjs
+          PREVIEW_SITE_ROOT="$PWD/_site" node preview/test/preview-build.browser.cjs
           # HTML-in-Canvas needs Chrome 157+: the runner's installed Chrome, not Playwright's own Chromium.
           PREVIEW_SITE_ROOT="$PWD/_site" PREVIEW_HIC_CHANNEL=chrome node preview/test/preview-hic.browser.cjs
 
-      - name: Run operating-source unit regressions against unchanged source
+      - name: Run production unit tests against the unchanged source
         shell: bash
         run: |
           set -euo pipefail
@@ -132,7 +100,7 @@ jobs:
         with:
           path: _site
 
-      - name: Deploy preview only (never operating site)
+      - name: Deploy preview only (never the production site)
         if: github.ref == 'refs/heads/main'
         id: deployment
         uses: actions/deploy-pages@v4
@@ -144,13 +112,13 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import json, time, urllib.request, os
-          url='https://fffdsaw.github.io/fromm-viewer-preview/pr123-build.json'
+          url='https://fffdsaw.github.io/fromm-viewer-preview/preview-build.json'
           for attempt in range(15):
               try:
                   request=urllib.request.Request(url+'?check='+str(time.time()),headers={'Cache-Control':'no-cache'})
                   with urllib.request.urlopen(request,timeout=20) as response: data=json.load(response)
-                  if data.get('sourceCommit')=='a21ced8d34bab7b4d3d7662babb106cbd144cad3' and data.get('previewWorkflowCommit')==os.environ['GITHUB_SHA']:
-                      print('Published isolated Artist preview matches commit and copied operating source')
+                  if data.get('sourceCommit')=='7b38ba7e46db9371f16820798c96b82fcf51fce6' and data.get('previewWorkflowCommit')==os.environ['GITHUB_SHA']:
+                      print('Published preview matches this commit and the pinned production source')
                       break
               except Exception as exc:
                   print('Preview verification retry:',type(exc).__name__)

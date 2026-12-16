@@ -1,3 +1,16 @@
+# 2026-12-16 · 운영 main 기반으로 다시 만든 실험용 사이트
+
+- 운영 저장소 `fffdsaw/fromm-viewer`의 main 커밋 `7b38ba7`을 **읽기 전용으로 복사해서** 만듭니다(`scripts/build-preview.py`). 운영 저장소는 수정하지 않습니다.
+- 유리 효과는 운영과 같은 WebGL 엔진(Bilal Abdullah Gürşen `liquid-glass`, MIT) 하나입니다. 예전 실험용의 ybouane 엔진과 '광학 엔진' 선택, Artist 필터·피드, 팬 닉네임 표시는 뺐습니다(필요하면 커밋 `9630b31`에서 되살릴 수 있음). Meapri는 운영처럼 WebGL이 안 될 때의 예비와 모핑 메뉴 움직임에만 남습니다.
+- 운영과 다른 점:
+  - 실험용 배지와 제목, 저장 공간 분리(localStorage 접두사 `fromm.preview.v1::`, 대화 캐시 `fromm-preview-conversations-v1`, 저장 폴더 `fromm-preview-save-folders`, 서비스 워커 범위·캐시, PWA 주소).
+  - PC 크롬 157 이상에서 모든 탭 목록을 HTML-in-Canvas로 그리고, 상단바 유리는 그 캔버스에서 그림을 가져옵니다(`overrides/preview-hic.js`). 운영의 WebGL 유리가 켜지는 곳(그래픽 카드)에서만 켜집니다.
+  - 상단바 유리의 서리(흐림)에도 색수차가 보이는 엔진 사본(`vendor/liquid-glass-webgl/engine.js`).
+  - 캔버스가 켜져 있을 때도 운영 유리(맨 위로 버튼, 메뉴, 패널)가 사진이 로드된 뒤 다시 그림을 찍고, 화면 근처 감지(예전 메시지 미리 불러오기 등)가 운영과 같은 거리에서 동작하게 하는 보정(`overrides/preview-observe.js`, 빌드에서 lens/card glass에 한 줄 추가).
+- 확인: `preview-build.json`의 `sourceCommit`과 `previewWorkflowCommit`. 배포는 실험용 저장소 `main`에 올릴 때만, 테스트(빌드·저장 분리, HTML-in-Canvas, 운영 단위 테스트)가 통과한 뒤에 됩니다.
+
+---
+
 # 2026-12-16 · 모든 탭 HTML-in-Canvas 실험 (2026-12-15 미디어 탭에서 넓힘)
 
 - PC 크롬 157 이상에서 **모든 탭**(전체 대화, 미디어, 사진, 영상, 음성, 투표 등)의 목록(`#timeline`)을 화면 크기 캔버스(`<canvas content="drawable">`) 안의 상자로 옮깁니다. 목록은 브라우저가 그 캔버스에 직접 그립니다. 클릭, 두 번 눌러 크게 보기, 글자 선택, 영상 재생 막대는 그대로 됩니다(2026-12-16 사용자 Mac 확인: 영상·음성 재생, 진행 바 이동).

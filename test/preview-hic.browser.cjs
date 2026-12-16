@@ -1,5 +1,6 @@
 'use strict';
-// Every tab through HTML-in-Canvas (overrides/preview-hic.js), synthetic photos and messages only.
+// Every tab through HTML-in-Canvas (overrides/preview-hic.js) on the production-based preview, synthetic photos and
+// messages only.
 //   PREVIEW_SITE_ROOT=_site node test/preview-hic.browser.cjs
 //   PREVIEW_HIC_CHANNEL=chrome uses the installed Chrome (the feature needs Chrome 157+).
 const assert = require('node:assert/strict');
@@ -26,6 +27,9 @@ async function serve() {
 async function open(context, url) {
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  // The runner draws WebGL in software: production's glass (and so the canvas stage) waits for a graphics card
+  // unless told 'on', as production's own tests do (key written before the preview's storage prefix is set up).
+  await page.addInitScript(() => localStorage.setItem('fromm.preview.v1::fromm.webglGlass.v1', 'on'));
   await page.route('https://big.test/**', route => route.fulfill({contentType:'image/svg+xml', headers:{'access-control-allow-origin':'*'}, body:photo(+new URL(route.request().url()).searchParams.get('i'))}));
   await page.goto(url);
   await page.evaluate(() => {setActiveAuth('synthetic','synthetic','synthetic');hideLoginGate();});
@@ -79,6 +83,30 @@ const chatBoxes = async (page) => {
   }
   return last;
 };
+// The scroll-to-top button's glass once it has settled (two reads 400ms apart agree): mean colour of its left
+// third, beside the arrow.
+const dropGlass = async (page) => {
+  const read = async () => {
+    const clip = await page.evaluate(() => {const r = document.querySelector('#scrollTopBtn').getBoundingClientRect(); return {x:r.left + 4, y:r.top + r.height / 3, width:r.width / 3 - 4, height:r.height / 3};});
+    const shot = (await page.screenshot({clip})).toString('base64');
+    return page.evaluate(async (s) => {
+      const bmp = await createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob());
+      const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d');
+      ctx.drawImage(bmp, 0, 0);
+      const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data, sum = [0, 0, 0];
+      for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += d[i + k];
+      return sum.map(v => Math.round(v / (d.length / 4)));
+    }, shot);
+  };
+  let last = await read();
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(400);
+    const next = await read();
+    if (next.every((v, k) => Math.abs(v - last[k]) <= 2)) return next;
+    last = next;
+  }
+  return last;
+};
 (async () => {
   const server = await serve();
   const channel = process.env.PREVIEW_HIC_CHANNEL || undefined;
@@ -111,9 +139,23 @@ const chatBoxes = async (page) => {
     const painted = await page.evaluate(sample, '#timeline img.gallery-image');
     assert.equal(painted.alpha, 255, 'photo pixels drawn');
     assert.ok(painted.red > 150 && painted.green < 120 && painted.blue < 120, `first photo is red in the canvas: ${JSON.stringify(painted)}`);
+    // Production's glass retakes its picture of the page when a photo under it loads; in the canvas the photo
+    // shows only after the next redraw, so the photo tells the glass again right after it.
+    const told = await page.evaluate(() => new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.style.cssText = 'display:block;width:40px;height:30px';
+      let loaded = false;
+      img.addEventListener('load', () => { loaded = true; });
+      document.addEventListener('fromm-preview-painted', (e) => { if (e.target === img) { img.remove(); resolve({loaded, told: true}); } }, true);
+      img.src = 'https://big.test/told.jpg?i=7';
+      document.querySelector('#timeline').append(img);
+      setTimeout(() => { img.remove(); resolve({loaded, told: false}); }, 5000);
+    }));
+    assert.deepEqual(told, {loaded: true, told: true}, 'a photo loaded in the canvas tells the glass after the redraw');
     // A dark theme's own header colours do not cover the glass (its top row was opaque in classic).
     const rows = await page.evaluate(() => {
-      document.documentElement.dataset.frommTheme = 'classic';
+      FrommThemes.set('classic'); // as Settings > 테마 does (the glass follows the theme-change event)
       return ['.viewer-header', '.viewer-header .topbar'].map(s => getComputedStyle(document.querySelector(s)).backgroundColor);
     });
     assert.deepEqual(rows, ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], 'header rows stay clear over the glass in the dark theme');
@@ -164,8 +206,10 @@ const chatBoxes = async (page) => {
     await page.waitForFunction(() => document.querySelector('#imageLightbox')?.classList.contains('open'));
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('#imageLightbox')?.classList.contains('open'));
-    await page.evaluate(() => {document.documentElement.dataset.frommTheme = 'glow';});
+    await page.evaluate(() => FrommThemes.set('glow'));
     const mediaOn = await boxesAt(page, 1500);
+    // The scroll-to-top glass shows the photos under it (it kept the dark placeholder it was first taken over).
+    const dropOn = await dropGlass(page);
     // The scroll-to-top button moves the page (and so the list) back to the top.
     await page.evaluate(() => document.querySelector('#scrollTopBtn').click());
     await page.waitForFunction(() => scrollY < 1 && document.querySelector('.preview-hic-scroll').scrollTop < 1, null, {timeout:5000});
@@ -178,6 +222,19 @@ const chatBoxes = async (page) => {
     assert.equal(await page.evaluate(() => !!document.querySelector('#timeline .msg') && !!document.querySelector('#timeline').closest('.preview-hic-scroll')), true, 'conversation inside the canvas');
     const chatOn = await chatBoxes(page);
     const rowsOn = await listRows(page);
+    // The page's "near the screen" watchers reach past the canvas: older messages are added while their marker is
+    // still 1800px above (preview-observe.js); a row further up stays out.
+    const near = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('#timeline .msg')];
+      const seen = (target) => new Promise((resolve) => {
+        if (!target) return resolve('no row');
+        const io = new IntersectionObserver(([entry]) => { io.disconnect(); resolve(entry.isIntersecting); }, {rootMargin:'1800px 0px 0px 0px'});
+        io.observe(target);
+      });
+      const above = (lo, hi) => rows.find(e => {const b = e.getBoundingClientRect().bottom; return b < -lo && b > -hi;});
+      return Promise.all([seen(above(600, 1500)), seen(above(2000, 4000))]);
+    });
+    assert.deepEqual(near, [true, false], 'watchers with a margin see rows above the canvas');
     // A chat photo gets CORS too, and is drawn.
     assert.equal(await page.evaluate(() => document.querySelector('.msg[data-message-id="c383"] img')?.crossOrigin), 'anonymous', 'chat photo loads with CORS');
     // A jump to a message (as search and date jumps do) moves the page at once, the message in view.
@@ -209,9 +266,13 @@ const chatBoxes = async (page) => {
     const off = await open(context, server.url);
     await off.page.waitForTimeout(500);
     assert.equal(await off.page.locator('.preview-hic-stage').count(), 0);
-    assert.equal(await off.page.evaluate(() => getComputedStyle(document.querySelector('.pc-media-row:not([hidden])'), '::after').display), 'block', 'opaque header keeps its inner corners');
-    assert.equal(await off.page.evaluate(() => document.querySelector('#timeline img.gallery-image')?.hasAttribute('crossorigin')), false);
     assert.deepEqual(await boxesAt(off.page, 1500), mediaOn, 'media boxes as without the canvas');
+    const dropOff = await dropGlass(off.page);
+    // Not darker than without the canvas (it was the dark placeholder, about a third as light). It need not match:
+    // without the canvas the glass's picture is production's own drawing of the page, which gives the cards'
+    // round download buttons a dark ring; with the canvas it is the browser's.
+    const light = (c) => c[0] + c[1] + c[2];
+    assert.ok(light(dropOn) >= 0.8 * light(dropOff), `scroll-to-top glass shows the photos as without the canvas: ${JSON.stringify({dropOn, dropOff})}`);
     // The same steps as above before the conversation: back to the top, photos tab.
     await off.page.evaluate(() => {scrollTo(0, 0); state.filter = 'image'; render();});
     await off.page.waitForTimeout(300);

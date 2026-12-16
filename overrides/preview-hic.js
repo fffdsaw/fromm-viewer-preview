@@ -6,13 +6,19 @@
  * (scroll position, older messages, jumps, the scroll-to-top button) and the box inside the canvas follows the
  * page scroll. The header's WebGL glass (the production engine, vendor/liquid-glass-webgl, card glass values)
  * takes its picture from that canvas instead of redrawing the page in JavaScript, and follows Settings >
- * 유리 효과 (the switch and the sliders). Pictures and videos in the list load with CORS (the extension allows
- * the preview's origin), because the browser leaves cross-origin pictures without it out of the canvas.
+ * 유리 효과 (the switch and the sliders); production's own header glass steps aside meanwhile (build script).
+ * Production's other glass (buttons, menus, panels) keeps drawing itself and reads the list from the canvas.
+ * Pictures and videos in the list load with CORS (the extension allows the preview's origin), because the
+ * browser leaves cross-origin pictures without it out of the canvas. On only where production's WebGL glass is
+ * (a graphics card, or `fromm.webglGlass.v1` 'on').
  *
  * Turn off: localStorage.setItem('fromm.previewHic','off') and reload; on again: removeItem.
  * Numbers while scrolling: FrommPreviewHic.report() in the console.
  */
-import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-split-20261216';
+import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-20261215';
+// Production's check: WebGL glass only on a graphics card (software WebGL takes 100ms+ a frame), or when
+// `fromm.webglGlass.v1` says 'on' (tests) / 'off'.
+import { webglGlassAllowed } from './js/web-webgl-glass-gate.js?v=webgl6-20261215';
 
 const probe = document.createElement('canvas');
 probe.setAttribute('content', 'drawable');
@@ -21,7 +27,7 @@ const pc = matchMedia('(min-width:701px) and (hover:hover) and (pointer:fine)');
 const enabled = () => localStorage.getItem('fromm.previewHic') !== 'off';
 const prefs = () => window.FrommGlassSettings?.value || null;
 const opaque = matchMedia('(prefers-reduced-transparency: reduce)'), contrast = matchMedia('(forced-colors: active)');
-const on = () => supported && enabled() && prefs()?.enabled !== false && pc.matches && !opaque.matches && !contrast.matches;
+const on = () => supported && enabled() && prefs()?.enabled !== false && pc.matches && !opaque.matches && !contrast.matches && webglGlassAllowed();
 
 // The production header's card glass values (vendor/liquid-glass-webgl/card-glass.js).
 const OPTICS = {
@@ -80,6 +86,8 @@ function mountHeaderGlass(host, source) {
   canvas.dataset.glassCanvas = '';
   Object.assign(canvas.style, { position: 'absolute', zIndex: '-1', maxWidth: 'none', pointerEvents: 'none', width: '0px', height: '0px' });
   host.prepend(canvas);
+  // The same marks as production's header glass (card-glass.js), so the site's CSS treats this one alike.
+  host.dataset.glassHost = '';
   const ctx = canvas.getContext('2d');
   let w = 0, h = 0, corner = 24, surface = [1, 1, 1], color = [1, 1, 1], border = null, borderAlpha = 1, outline = null, darkGlass = false, lastFill = '';
   const padX = 8, padTop = 10, padBottom = 10;
@@ -107,6 +115,8 @@ function mountHeaderGlass(host, source) {
         const t = custom ? engine.resolveColor(custom) : null;
         const tc = t ? [t[0], t[1], t[2]] : lum > 0.5 ? [1, 1, 1] : [0, 0, 0];
         darkGlass = 0.2126 * tc[0] + 0.7152 * tc[1] + 0.0722 * tc[2] <= 0.5;
+        const tone = darkGlass ? 'dark' : 'light';
+        if (host.dataset.glassTone !== tone) host.dataset.glassTone = tone;
         color = tc;
         const line = darkGlass ? { ...OPTICS, ...DARK } : OPTICS;
         const bc = line.borderColor && (line.borderAlpha ?? 0) > 0 ? engine.resolveColor(line.borderColor) : null;
@@ -166,7 +176,8 @@ function mountHeaderGlass(host, source) {
         screenX: rect.left + rect.width / 2, screenY: rect.top + rect.height / 2, scale: 1,
       };
     },
-    drawn: () => {}, lost: () => {},
+    drawn: () => { if (host.dataset.glassReady === undefined) host.dataset.glassReady = ''; },
+    lost: () => { delete host.dataset.glassReady; },
   };
   const ro = new ResizeObserver(() => { view.dirty = true; engine.wake(); });
   ro.observe(host);
@@ -178,7 +189,7 @@ function mountHeaderGlass(host, source) {
   return {
     view,
     redraw() { view.repaint = true; engine.wake(); },
-    stop() { engine.remove(view); ro.disconnect(); removeEventListener('fromm-theme-change', onTheme); unlook?.(); canvas.remove(); },
+    stop() { engine.remove(view); ro.disconnect(); removeEventListener('fromm-theme-change', onTheme); unlook?.(); canvas.remove(); delete host.dataset.glassReady; delete host.dataset.glassHost; delete host.dataset.glassTone; },
   };
 }
 
@@ -332,17 +343,32 @@ function activate() {
   scroller.addEventListener('error', plain, true);
   s.observers.push(() => size.disconnect(), () => boxes.disconnect(), () => pictures.disconnect(),
     () => removeEventListener('resize', refit), () => removeEventListener('scroll', onScroll));
+  // Production's glass (scroll-to-top, new-message, menus, panels) retakes its picture of the page when a photo
+  // under it loads or a fade ends; with the canvas on, that change shows only after the next redraw. Those
+  // elements are told again right after it ('fromm-preview-painted', which the build adds to lens-glass.js and card-glass.js).
+  const shown = new Set();
+  const settled = (e) => { if (e.target instanceof Element) shown.add(e.target); };
+  const settledOn = ['load', 'loadeddata', 'transitionend', 'animationend'];
+  for (const type of settledOn) scroller.addEventListener(type, settled, true);
+  s.observers.push(() => { for (const type of settledOn) scroller.removeEventListener(type, settled, true); });
   canvas.onpaint = () => {
     const t0 = performance.now();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawElementImage(scroller, 0, 0, canvas.width, canvas.height);
     stats.paints++; stats.drawMs += performance.now() - t0;
     s.card?.redraw();
+    if (shown.size) {
+      const list = [...shown];
+      shown.clear();
+      for (const el of list) if (el.isConnected) el.dispatchEvent(new Event('fromm-preview-painted'));
+    }
   };
   refit();
   s.card = mountHeaderGlass(header, canvas);
   canvas.requestPaint?.();
   stats.active = true;
+  // The page's IntersectionObservers measure the list's items against the box now (preview-observe.js).
+  document.dispatchEvent(new Event('fromm-preview-stage'));
 }
 
 function deactivate() {
@@ -357,6 +383,7 @@ function deactivate() {
   document.documentElement.classList.remove('preview-hic');
   pageTo(scrollX, y);
   stats.active = false;
+  document.dispatchEvent(new Event('fromm-preview-stage'));
 }
 
 function sync() {
@@ -382,8 +409,6 @@ const pct = (list, p) => { if (!list.length) return 0; const a = [...list].sort(
 window.FrommPreviewHic = {
   supported, stats,
   get on() { return !!stage; },
-  // Read by the gallery card template (build script): CORS for media photos and videos.
-  get cors() { return on() ? ' crossorigin="anonymous"' : ''; },
   report() {
     const g = stats.gaps;
     return { supported, active: !!stage, tab: typeof state === 'undefined' ? '' : state.filter, plainPictures: stats.plain, paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0, headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0, frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over50ms: g.filter((x) => x > 50).length };
