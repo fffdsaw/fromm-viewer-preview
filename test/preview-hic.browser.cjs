@@ -55,6 +55,16 @@ const chat = (page) => page.evaluate(() => {
   state.messages = messages; state.chatMessages = messages; state.chatHistoryComplete = true; state.chatAutoTopPending = false;
   state.filter = 'all'; renderChatWindow(filteredMessages(), 390);
 });
+// Every row of the list with its page position and size, to name the first one that differs.
+const rows = (page) => page.evaluate(() => {
+  const tl = document.querySelector('#timeline'), t = tl.getBoundingClientRect();
+  return {list: [t.top + scrollY, t.left, t.width, t.height].map(v => Math.round(v * 10) / 10),
+    rows: [...tl.children].map(e => {const r = e.getBoundingClientRect(); return [e.dataset.messageId || e.className.split(' ')[0], Math.round((r.top + scrollY) * 10) / 10, Math.round(r.height * 10) / 10, Math.round(r.width * 10) / 10];})};
+});
+const firstDiff = (a, b) => {
+  const i = a.rows.findIndex((r, k) => JSON.stringify(r) !== JSON.stringify(b.rows[k]));
+  return JSON.stringify({listOn: a.list, listOff: b.list, at: i, on: a.rows.slice(Math.max(0, i - 1), i + 2), off: b.rows.slice(Math.max(0, i - 1), i + 2), n: [a.rows.length, b.rows.length]});
+};
 const chatRead = (page) => page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
   header: Math.round(document.querySelector('.viewer-header').getBoundingClientRect().height),
   boxes: ['c360', 'c370', 'c380'].map(id => {const r = document.querySelector(`.msg[data-message-id="${id}"]`)?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null;})}));
@@ -139,6 +149,7 @@ const chatBoxes = async (page) => {
     await page.waitForTimeout(800);
     assert.equal(await page.evaluate(() => !!document.querySelector('#timeline .msg') && !!document.querySelector('#timeline').closest('.preview-hic-scroll')), true, 'conversation inside the canvas');
     const chatOn = await chatBoxes(page);
+    const rowsOn = await rows(page);
     // A chat photo gets CORS too, and is drawn.
     assert.equal(await page.evaluate(() => document.querySelector('.msg[data-message-id="c383"] img')?.crossOrigin), 'anonymous', 'chat photo loads with CORS');
     // A jump to a message (as search and date jumps do) moves the page at once, the message in view.
@@ -178,7 +189,7 @@ const chatBoxes = async (page) => {
     await chat(off.page);
     await off.page.waitForTimeout(800);
     const chatOff = await chatBoxes(off.page);
-    assert.deepEqual(chatOff, chatOn, 'conversation opens at the same place, same boxes');
+    assert.deepEqual(chatOff, chatOn, 'conversation opens at the same place, same boxes: ' + firstDiff(rowsOn, await rows(off.page)));
     assert.deepEqual(off.errors, []);
     console.log(`preview HTML-in-Canvas every tab ok in ${browser.version()}: ${JSON.stringify(after.report)}`);
   } finally {
