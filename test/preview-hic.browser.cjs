@@ -348,14 +348,16 @@ const shimmerBelow = (page) => page.evaluate(() => {
     });
     assert.ok(jump.moved && jump.follows && Math.abs(jump.centre - 450) < 60, `jump into view: ${JSON.stringify(jump)}`);
     assert.deepEqual(errors, []);
-    // report() names what frames over 50ms spent their time on.
+    // report() names what frames over 50ms spent their time on: a frame whose callback runs 1.5s (longer than a slow
+    // runner's own frames, up to about 1s, so among the five longest) shows with its script.
     const slow = await page.evaluate(async () => {
       FrommPreviewHic.reset();
-      await new Promise((resolve) => requestAnimationFrame(() => { const t = performance.now(); while (performance.now() - t < 120); resolve(); }));
-      for (let i = 0; i < 30 && !FrommPreviewHic.report().longFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => requestAnimationFrame(() => { const t = performance.now(); while (performance.now() - t < 1500); resolve(); }));
+      const ours = () => FrommPreviewHic.report().longest.some(e => e.ms >= 1400 && /@/.test(e.js));
+      for (let i = 0; i < 50 && !ours(); i++) await new Promise((resolve) => setTimeout(resolve, 100));
       return FrommPreviewHic.report();
     });
-    assert.ok(slow.longFrames >= 1 && slow.longest[0].ms >= 100 && /@/.test(slow.longest[0].js) && typeof slow.readMsMax === 'number', `long frames in report(): ${JSON.stringify(slow)}`);
+    assert.ok(slow.longest.some(e => e.ms >= 1400 && /@/.test(e.js) && typeof e.render === 'number') && typeof slow.readMsMax === 'number', `long frames in report(): ${JSON.stringify(slow)}`);
     // Production's lazy rows, as drawn through the canvas: real height within about 1.5 screens of the view (as
     // without the canvas), the 80px stand-in further away (the box the size of the window does not cut that zone).
     await chat(page, false);
