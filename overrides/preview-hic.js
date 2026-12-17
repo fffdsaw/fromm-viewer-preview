@@ -12,8 +12,13 @@
  * browser leaves cross-origin pictures without it out of the canvas. On only where production's WebGL glass is
  * (a graphics card, or `fromm.webglGlass.v1` 'on').
  *
+ * Any change inside the list redraws the whole canvas and the header glass, so endless animations in the list
+ * (production's loading shimmer on photos still loading, the list-end spinner, a playing voice message's wave)
+ * run only while in the view: outside it they hold still and the canvas rests when nothing moves.
+ *
  * Turn off: localStorage.setItem('fromm.previewHic','off') and reload; on again: removeItem.
- * Numbers while scrolling: FrommPreviewHic.report() in the console.
+ * Numbers while scrolling: FrommPreviewHic.report() in the console (frame gaps, pixel reads back from the
+ * graphics card, and what the slow frames spent their time on).
  */
 import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-20261215';
 // Production's check: WebGL glass only on a graphics card (software WebGL takes 100ms+ a frame), or when
@@ -57,8 +62,40 @@ function look() {
   };
 }
 
-const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, gaps: [], scrolling: false, plain: 0 };
+const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, gaps: [], scrolling: false, plain: 0, reads: [], long: [] };
 
+// Reading pixels back from the graphics card (getImageData) waits until it has drawn everything before: on
+// Windows, with the canvas on, a stutter (a drop's lightness, lens-glass.js). Timed for report().
+const readBack = CanvasRenderingContext2D.prototype.getImageData;
+CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+  const t0 = performance.now();
+  try { return readBack.apply(this, args); } finally {
+    stats.reads.push(performance.now() - t0);
+    if (stats.reads.length > 4000) stats.reads.splice(0, stats.reads.length - 4000);
+  }
+};
+// Frames over 50ms and what they spent it on (the browser's long-animation-frame entries): drawing ('render'),
+// and each script as function@file and milliseconds. File names only.
+const fileOf = (url) => String(url || '').split(/[?#]/)[0].split('/').pop();
+try {
+  if (PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        stats.long.push({
+          ms: Math.round(e.duration),
+          render: e.renderStart ? Math.round(e.startTime + e.duration - e.renderStart) : 0,
+          js: (e.scripts || []).map((x) => `${x.sourceFunctionName || fileOf(x.invoker) || '?'}@${fileOf(x.sourceURL)} ${Math.round(x.duration)}`).join(', '),
+        });
+        if (stats.long.length > 300) stats.long.shift();
+      }
+    }).observe({ type: 'long-animation-frame' });
+  }
+} catch { /* not offered by this browser: report() leaves longest empty */ }
+
+// Production's endless animations inside lists (index.html, css/conversation.css): the photo loading shimmer
+// (.thumb until .media-ready), the list-end spinner, a video's loading ring, a playing voice message's wave and the
+// LIVE dot.
+const MOVING = '.thumb,.infinite-sentinel,.video-loading-ring,.chat-audio-waveform,.live-badge';
 const style = document.createElement('style');
 style.textContent = `
 /* Stronger than the themes' own header colours (themes.css: :root[data-fromm-theme]:not(...) :is(.viewer-header,.topbar)). */
@@ -74,6 +111,11 @@ style.textContent = `
 .preview-hic-scroll{display:block;box-sizing:border-box;overflow:hidden;overflow-anchor:none}
 .preview-hic-inner{display:block;box-sizing:content-box;margin:0;border:0}
 .preview-hic-place{display:block;overflow-anchor:none;pointer-events:none}
+/* Endless animations in the list hold still outside the view (data-hic-seen: in the view, set below). */
+.preview-hic #timeline :is(${MOVING}):not([data-hic-seen]),
+.preview-hic #timeline :is(${MOVING}):not([data-hic-seen]) *,
+.preview-hic #timeline :is(${MOVING}):not([data-hic-seen])::before,
+.preview-hic #timeline :is(${MOVING}):not([data-hic-seen])::after{animation-play-state:paused}
 `;
 document.head.append(style);
 
@@ -338,30 +380,52 @@ function activate() {
   addEventListener('scroll', onScroll, { passive: true });
   // Something scrolled the box itself (a jump into view, focus, find in page): the page follows.
   scroller.addEventListener('scroll', s.carry, { passive: true });
-  const pictures = new MutationObserver((records) => { for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) cors(n); });
+  // An endless animation runs only while in the box's view (the CSS above holds the rest still).
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) e.target.dataset.hicSeen = '';
+      else delete e.target.dataset.hicSeen;
+    }
+  }, { root: scroller });
+  const watch = (root) => {
+    if (root.matches?.(MOVING)) seen.observe(root);
+    if (root.querySelectorAll) for (const el of root.querySelectorAll(MOVING)) seen.observe(el);
+  };
+  watch(tl);
+  const pictures = new MutationObserver((records) => { for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) { cors(n); watch(n); } });
   pictures.observe(tl, { childList: true, subtree: true });
   scroller.addEventListener('error', plain, true);
   s.observers.push(() => size.disconnect(), () => boxes.disconnect(), () => pictures.disconnect(),
+    () => { seen.disconnect(); for (const el of tl.querySelectorAll('[data-hic-seen]')) delete el.dataset.hicSeen; },
     () => removeEventListener('resize', refit), () => removeEventListener('scroll', onScroll));
   // Production's glass (scroll-to-top, new-message, menus, panels) retakes its picture of the page when a photo
   // under it loads or a fade ends; with the canvas on, that change shows only after the next redraw. Those
   // elements are told again right after it ('fromm-preview-painted', which the build adds to lens-glass.js and card-glass.js).
+  // A photo can be drawn before its load event: then no redraw follows, and those elements are told two frames
+  // later instead (the canvas already shows them).
   const shown = new Set();
-  const settled = (e) => { if (e.target instanceof Element) shown.add(e.target); };
+  let late = 0;
+  const tell = () => {
+    if (!shown.size) return;
+    const list = [...shown];
+    shown.clear();
+    for (const el of list) if (el.isConnected) el.dispatchEvent(new Event('fromm-preview-painted'));
+  };
+  const settled = (e) => {
+    if (!(e.target instanceof Element)) return;
+    shown.add(e.target);
+    if (!late) late = requestAnimationFrame(() => { late = requestAnimationFrame(() => { late = 0; tell(); }); });
+  };
   const settledOn = ['load', 'loadeddata', 'transitionend', 'animationend'];
   for (const type of settledOn) scroller.addEventListener(type, settled, true);
-  s.observers.push(() => { for (const type of settledOn) scroller.removeEventListener(type, settled, true); });
+  s.observers.push(() => { cancelAnimationFrame(late); for (const type of settledOn) scroller.removeEventListener(type, settled, true); });
   canvas.onpaint = () => {
     const t0 = performance.now();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawElementImage(scroller, 0, 0, canvas.width, canvas.height);
     stats.paints++; stats.drawMs += performance.now() - t0;
     s.card?.redraw();
-    if (shown.size) {
-      const list = [...shown];
-      shown.clear();
-      for (const el of list) if (el.isConnected) el.dispatchEvent(new Event('fromm-preview-painted'));
-    }
+    tell();
   };
   refit();
   s.card = mountHeaderGlass(header, canvas);
@@ -410,8 +474,15 @@ window.FrommPreviewHic = {
   supported, stats,
   get on() { return !!stage; },
   report() {
-    const g = stats.gaps;
-    return { supported, active: !!stage, tab: typeof state === 'undefined' ? '' : state.filter, plainPictures: stats.plain, paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0, headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0, frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over50ms: g.filter((x) => x > 50).length };
+    const g = stats.gaps, r = stats.reads;
+    return {
+      supported, active: !!stage, tab: typeof state === 'undefined' ? '' : state.filter, plainPictures: stats.plain,
+      paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0,
+      headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0,
+      frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over50ms: g.filter((x) => x > 50).length,
+      readbacks: r.length, readMsP50: pct(r, 0.5), readMsP95: pct(r, 0.95), readMsMax: pct(r, 1),
+      longFrames: stats.long.length, longest: [...stats.long].sort((a, b) => b.ms - a.ms).slice(0, 5),
+    };
   },
-  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = 0; stats.gaps.length = 0; },
+  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = 0; stats.gaps.length = 0; stats.reads.length = 0; stats.long.length = 0; },
 };

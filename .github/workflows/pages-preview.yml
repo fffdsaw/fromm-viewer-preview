@@ -60,6 +60,7 @@ jobs:
           grep -Fq "classList.contains('preview-hic')" _site/js/web-card-glass.js
           grep -q 'fromm-preview-painted' _site/vendor/liquid-glass-webgl/lens-glass.js
           grep -q 'fromm-preview-painted' _site/vendor/liquid-glass-webgl/card-glass.js
+          grep -Fq "if (document.documentElement.classList.contains('preview-hic')) {" _site/vendor/liquid-glass-webgl/lens-glass.js
           grep -q 'radialSplit' _site/vendor/liquid-glass-webgl/engine.js
           test -f _site/vendor/liquid-glass-webgl/LICENSE
           test -f _site/vendor/meapri/liquid-glass.js

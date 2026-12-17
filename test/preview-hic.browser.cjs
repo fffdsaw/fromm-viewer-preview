@@ -127,6 +127,29 @@ const dropGlass = async (page) => {
   }
   return last;
 };
+// Pixels read back from the graphics card while the page scrolls down for 1.5s (a step every frame), and in the
+// 700ms after it stops: the scroll-to-top drop reads how light the page under it is. Run before the drop has hidden
+// once: production's drop glass stops retaking its picture after it hides at the top and shows again (faded out,
+// it is suspended, and resuming does not make it visible again: js/web-webgl-glass.js), with or without the canvas.
+const readsWhileScrolling = (page) => page.evaluate(async () => {
+  FrommPreviewHic.reset();
+  const end = performance.now() + 1500, y0 = scrollY;
+  let steps = 0;
+  await new Promise((resolve) => {
+    const step = () => { if (performance.now() > end) return resolve(); scrollBy(0, 40); steps++; requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  });
+  const during = FrommPreviewHic.report().readbacks, moved = Math.round(scrollY - y0);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const btn = document.querySelector('#scrollTopBtn'), drop = btn.getBoundingClientRect();
+  return {during, after: FrommPreviewHic.report().readbacks - during, steps, moved, dropShown: drop.width > 0 && drop.bottom > 0, glass: !!btn.querySelector('[data-glass-ready]')};
+});
+// The loading shimmer's state on a card below the view that is still loading.
+const shimmerBelow = (page) => page.evaluate(() => {
+  const vh = innerHeight;
+  const below = [...document.querySelectorAll('#timeline .thumb:not(.media-ready)')].find(t => t.getBoundingClientRect().top > vh + 100);
+  return below ? getComputedStyle(below).animationPlayState : 'none below';
+});
 (async () => {
   const server = await serve();
   const channel = process.env.PREVIEW_HIC_CHANNEL || undefined;
@@ -160,7 +183,8 @@ const dropGlass = async (page) => {
     assert.equal(painted.alpha, 255, 'photo pixels drawn');
     assert.ok(painted.red > 150 && painted.green < 120 && painted.blue < 120, `first photo is red in the canvas: ${JSON.stringify(painted)}`);
     // Production's glass retakes its picture of the page when a photo under it loads; in the canvas the photo
-    // shows only after the next redraw, so the photo tells the glass again right after it.
+    // shows only after the next redraw, so the photo tells the glass again right after it. (A photo in the view:
+    // one outside it changes nothing drawn, so it is told at the next redraw, and no glass is over it.)
     const told = await page.evaluate(() => new Promise((resolve) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -169,7 +193,7 @@ const dropGlass = async (page) => {
       img.addEventListener('load', () => { loaded = true; });
       document.addEventListener('fromm-preview-painted', (e) => { if (e.target === img) { img.remove(); resolve({loaded, told: true}); } }, true);
       img.src = 'https://big.test/told.jpg?i=7';
-      document.querySelector('#timeline').append(img);
+      document.querySelector('#timeline .media-card').append(img);
       setTimeout(() => { img.remove(); resolve({loaded, told: false}); }, 5000);
     }));
     assert.deepEqual(told, {loaded: true, told: true}, 'a photo loaded in the canvas tells the glass after the redraw');
@@ -190,6 +214,37 @@ const dropGlass = async (page) => {
     const after = await page.evaluate(() => ({y:scrollY, top:document.querySelector('.preview-hic-scroll').scrollTop, report:FrommPreviewHic.report()}));
     assert.ok(after.y > 600 && Math.abs(after.top - after.y) < 1, `page scrolled and the list followed: ${after.y} / ${after.top}`);
     assert.ok(after.report.paints >= 3 && after.report.headerPictures >= 3, `canvas and header redrawn: ${JSON.stringify(after.report)}`);
+    // With the canvas on, the drop's picture holds the list's canvas and reading it back waits for the graphics card
+    // to draw the list (Windows: up to ~30ms a read): no read while the page scrolls, one once it stops.
+    const readsOn = await readsWhileScrolling(page);
+    assert.ok(readsOn.dropShown && readsOn.glass && readsOn.during <= 1 && readsOn.after >= 1, `drop reads only once the page stops: ${JSON.stringify(readsOn)}`);
+    // Endless animations in the list run only in the view. The loading shimmer of a card below the view holds
+    // still: it redrew the whole canvas and the header glass every frame while nothing moved (a stutter on
+    // Windows). A card in the view still shimmers while it loads.
+    await page.waitForTimeout(300);
+    assert.equal(await shimmerBelow(page), 'paused', 'shimmer below the view holds still');
+    const inView = await page.evaluate(async () => {
+      const t = [...document.querySelectorAll('#timeline .thumb.media-ready')].find(e => { const r = e.getBoundingClientRect(); return r.top > 120 && r.bottom < innerHeight; });
+      t.classList.remove('media-ready');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const state = getComputedStyle(t).animationPlayState;
+      t.classList.add('media-ready');
+      return state;
+    });
+    assert.equal(inView, 'running', 'shimmer in the view runs');
+    // At rest, with the cards in the view loaded, the canvas is not redrawn (photos still arriving below excepted).
+    const rest = await page.evaluate(async () => {
+      let loads = 0;
+      const count = (e) => { if (e.target instanceof HTMLImageElement) loads++; };
+      document.addEventListener('load', count, true);
+      for (let i = 0, last = -1; i < 20 && last !== loads; i++) { last = loads; await new Promise((resolve) => setTimeout(resolve, 400)); }
+      loads = 0;
+      FrommPreviewHic.reset();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      document.removeEventListener('load', count, true);
+      return {paints: FrommPreviewHic.report().paints, loads};
+    });
+    assert.ok(rest.paints <= 2 * rest.loads, `canvas rests while nothing moves: ${JSON.stringify(rest)}`);
     // Settings > 색수차 splits the header's colours through its frost (the photos' edges under the rim fringe):
     // red and blue move far more than between two pictures at 0.
     const fringe = async () => {
@@ -267,6 +322,14 @@ const dropGlass = async (page) => {
     });
     assert.ok(jump.moved && jump.follows && Math.abs(jump.centre - 450) < 60, `jump into view: ${JSON.stringify(jump)}`);
     assert.deepEqual(errors, []);
+    // report() names what frames over 50ms spent their time on.
+    const slow = await page.evaluate(async () => {
+      FrommPreviewHic.reset();
+      await new Promise((resolve) => requestAnimationFrame(() => { const t = performance.now(); while (performance.now() - t < 120); resolve(); }));
+      for (let i = 0; i < 30 && !FrommPreviewHic.report().longFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      return FrommPreviewHic.report();
+    });
+    assert.ok(slow.longFrames >= 1 && slow.longest[0].ms >= 100 && /@/.test(slow.longest[0].js) && typeof slow.readMsMax === 'number', `long frames in report(): ${JSON.stringify(slow)}`);
     // Production's lazy rows, as drawn through the canvas: real height within about 1.5 screens of the view (as
     // without the canvas), the 80px stand-in further away (the box the size of the window does not cut that zone).
     await chat(page, false);
@@ -295,8 +358,12 @@ const dropGlass = async (page) => {
     const off = await open(context, server.url);
     await off.page.waitForTimeout(500);
     assert.equal(await off.page.locator('.preview-hic-stage').count(), 0);
+    assert.equal(await shimmerBelow(off.page), 'running', 'without the canvas the shimmer is production\'s');
     assert.deepEqual(await boxesAt(off.page, 1500), mediaOn, 'media boxes as without the canvas');
     const dropOff = await dropGlass(off.page);
+    // Without the canvas the drop reads while the page scrolls, as in production (at most every 160ms).
+    const readsOff = await readsWhileScrolling(off.page);
+    assert.ok(readsOff.dropShown && readsOff.glass && readsOff.during >= 3, `without the canvas the drop reads as production does: ${JSON.stringify(readsOff)}`);
     // Not darker than without the canvas (it was the dark placeholder, about a third as light). It need not match:
     // without the canvas the glass's picture is production's own drawing of the page, which gives the cards'
     // round download buttons a dark ring; with the canvas it is the browser's.

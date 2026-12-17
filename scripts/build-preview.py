@@ -7,8 +7,9 @@ Only these differ from production (fffdsaw/fromm-viewer at SOURCE_SHA):
   cache and scope, and PWA manifest;
 - a visible 실험용 badge;
 - every tab through HTML-in-Canvas (preview-hic.js), with the header glass drawn from that canvas, the page's
-  IntersectionObservers measuring list items against the canvas's box (preview-observe.js), and production's
-  glass retaking its picture after the canvas draws a loaded photo (lens-glass.js, card-glass.js);
+  IntersectionObservers measuring list items against the canvas's box (preview-observe.js), production's
+  glass retaking its picture after the canvas draws a loaded photo (lens-glass.js, card-glass.js), and the
+  drops reading how light the page under them is only once it stops while the canvas is on (lens-glass.js);
 - the WebGL glass engine copy whose frost shows the colour split (vendor/liquid-glass-webgl/engine.js);
 - script and style versions tagged with this build, so a deploy never mixes with cached files.
 The production repository is never written.
@@ -106,6 +107,20 @@ for glass_file in ("lens-glass.js", "card-glass.js"):
          ("document.removeEventListener('animationend', onLoad, true);",
           "document.removeEventListener('animationend', onLoad, true); document.removeEventListener('fromm-preview-painted', onLoad, true);",
           f"{glass_file}: stop listening with the rest"))
+# A drop (scroll-to-top, the chat's latest-message arrow) reads how light the page under it is (getImageData) at
+# most every 160ms while the page scrolls. With the canvas on, that picture holds the list's canvas, and the read
+# waits for the graphics card to finish drawing the list: on Windows (Direct3D 11, a separate card) up to ~30ms a
+# read, a stutter every few frames. With the canvas on, it reads once the page has stopped (180ms after the last
+# retake) instead.
+edit("vendor/liquid-glass-webgl/lens-glass.js",
+     ("  const toneSoon = (...args) => {\n    tones.args = args;\n",
+      "  const toneSoon = (...args) => {\n    tones.args = args;\n"
+      "    if (document.documentElement.classList.contains('preview-hic')) {\n"
+      "      clearTimeout(tones.timer);\n"
+      "      tones.timer = setTimeout(() => { tones.timer = 0; tones.at = performance.now(); toneOf(page.ctx, ...tones.args); }, 180);\n"
+      "      return;\n"
+      "    }\n",
+      "lens-glass.js: with the canvas on, read the drop's lightness once the page stops"))
 
 # Every script and style URL carries this build's version (production tags change only when a file does).
 tagged = 0
