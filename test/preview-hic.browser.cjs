@@ -103,16 +103,18 @@ const firstDiff = (a, b) => {
   const i = a.rows.findIndex((r, k) => JSON.stringify(r) !== JSON.stringify(b.rows[k]));
   return JSON.stringify({listOn: a.list, listOff: b.list, at: i, on: a.rows.slice(Math.max(0, i - 1), i + 2), off: b.rows.slice(Math.max(0, i - 1), i + 2), n: [a.rows.length, b.rows.length]});
 };
-const chatRead = (page) => page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight,
+const chatRead = (page) => page.evaluate(() => ({y: Math.round(scrollY), doc: document.documentElement.scrollHeight, rows: document.querySelectorAll('#timeline .msg').length,
   header: Math.round(document.querySelector('.viewer-header').getBoundingClientRect().height),
   boxes: ['c360', 'c370', 'c380'].map(id => {const r = document.querySelector(`.msg[data-message-id="${id}"]`)?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round) : null;})}));
-// The conversation once it has settled (a slow runner was still laying it out after 800ms): two reads in a row agree.
+// The conversation once it has settled (a slow runner was still laying it out after 800ms): three reads 500ms apart
+// agree, rows counted. A runner drawing a frame every ~0.4-0.9s once stopped between two batches of older messages
+// (251 rows without the canvas, all 400 with it) when two reads 300ms apart sufficed.
 const chatBoxes = async (page) => {
-  let last = await chatRead(page);
-  for (let i = 0; i < 25; i++) {
-    await page.waitForTimeout(300);
+  let last = await chatRead(page), same = 0;
+  for (let i = 0; i < 40 && same < 2; i++) {
+    await page.waitForTimeout(500);
     const next = await chatRead(page);
-    if (JSON.stringify(next) === JSON.stringify(last)) return next;
+    same = JSON.stringify(next) === JSON.stringify(last) ? same + 1 : 0;
     last = next;
   }
   return last;
