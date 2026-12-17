@@ -30,6 +30,20 @@ async function open(context, url) {
   // The runner draws WebGL in software: production's glass (and so the canvas stage) waits for a graphics card
   // unless told 'on', as production's own tests do (key written before the preview's storage prefix is set up).
   await page.addInitScript(() => localStorage.setItem('fromm.preview.v1::fromm.webglGlass.v1', 'on'));
+  // dropReads(): the drop's picture retakes (drawing the canvas, from lens-glass.js) and its pixel reads, while on.
+  await page.addInitScript(() => {
+    const log = window.__dropLog = [];
+    const P = CanvasRenderingContext2D.prototype, draw = P.drawImage, read = P.getImageData;
+    const stack = () => { const limit = Error.stackTraceLimit; Error.stackTraceLimit = 80; const s = new Error().stack; Error.stackTraceLimit = limit; return s; };
+    P.drawImage = function (src, ...rest) {
+      if (window.__dropLogOn && src instanceof HTMLCanvasElement && src.classList.contains('preview-hic-stage') && /lens-glass\.js/.test(stack())) log.push({type: 'take', at: performance.now()});
+      return draw.call(this, src, ...rest);
+    };
+    P.getImageData = function (...args) {
+      if (window.__dropLogOn) { const s = stack(); if (/lens-glass\.js/.test(s)) log.push({type: 'read', at: performance.now(), inFrame: /engine\.js/.test(s)}); }
+      return read.apply(this, args);
+    };
+  });
   await page.route('https://big.test/**', route => route.fulfill({contentType:'image/svg+xml', headers:{'access-control-allow-origin':'*'}, body:photo(+new URL(route.request().url()).searchParams.get('i'))}));
   await page.goto(url);
   await page.evaluate(() => {setActiveAuth('synthetic','synthetic','synthetic');hideLoginGate();});
@@ -127,22 +141,32 @@ const dropGlass = async (page) => {
   }
   return last;
 };
-// Pixels read back from the graphics card while the page scrolls down for 1.5s (a step every frame), and in the
-// 700ms after it stops: the scroll-to-top drop reads how light the page under it is. Run before the drop has hidden
-// once: production's drop glass stops retaking its picture after it hides at the top and shows again (faded out,
-// it is suspended, and resuming does not make it visible again: js/web-webgl-glass.js), with or without the canvas.
-const readsWhileScrolling = (page) => page.evaluate(async () => {
-  FrommPreviewHic.reset();
+// The scroll-to-top drop's pixel reads (how light the page under it is) while the page scrolls down for 1.5s (a step
+// every frame) and until it has read once after: whether each ran inside a drawing frame (engine.js on the stack: the frame
+// waits for it) or from a timer afterwards, and how long after the drop last retook its picture of the canvas.
+// (Not how many: a slow runner draws a frame every few hundred ms, and the page rests between them.) Run before the
+// drop has hidden once: production's drop glass stops retaking its picture after it hides at the top and shows
+// again (faded out, it is suspended, and resuming does not make it visible again: js/web-webgl-glass.js), with or
+// without the canvas.
+const dropReads = (page) => page.evaluate(async () => {
+  const log = window.__dropLog;
+  log.length = 0;
+  window.__dropLogOn = true;
   const end = performance.now() + 1500, y0 = scrollY;
   let steps = 0;
   await new Promise((resolve) => {
     const step = () => { if (performance.now() > end) return resolve(); scrollBy(0, 40); steps++; requestAnimationFrame(step); };
     requestAnimationFrame(step);
   });
-  const during = FrommPreviewHic.report().readbacks, moved = Math.round(scrollY - y0);
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  const stopped = performance.now(), moved = Math.round(scrollY - y0);
+  // Photos arriving under the drop keep it retaking for a while on a slow runner: wait for the read (at most 4s).
+  for (let i = 0; i < 40 && !log.some(e => e.type === 'read' && e.at >= stopped); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  window.__dropLogOn = false;
+  const takes = log.filter(e => e.type === 'take').map(e => e.at), reads = log.filter(e => e.type === 'read');
+  const sinceTake = reads.map(r => { const t = takes.filter(x => x <= r.at).pop(); return t === undefined ? null : Math.round(r.at - t); });
   const btn = document.querySelector('#scrollTopBtn'), drop = btn.getBoundingClientRect();
-  return {during, after: FrommPreviewHic.report().readbacks - during, steps, moved, dropShown: drop.width > 0 && drop.bottom > 0, glass: !!btn.querySelector('[data-glass-ready]')};
+  return {steps, moved, takes: takes.length, reads: reads.length, inFrame: reads.filter(r => r.inFrame).length,
+    afterStop: reads.filter(r => r.at >= stopped).length, sinceTake, dropShown: drop.width > 0 && drop.bottom > 0, glass: !!btn.querySelector('[data-glass-ready]')};
 });
 // The loading shimmer's state on a card below the view that is still loading.
 const shimmerBelow = (page) => page.evaluate(() => {
@@ -215,9 +239,11 @@ const shimmerBelow = (page) => page.evaluate(() => {
     assert.ok(after.y > 600 && Math.abs(after.top - after.y) < 1, `page scrolled and the list followed: ${after.y} / ${after.top}`);
     assert.ok(after.report.paints >= 3 && after.report.headerPictures >= 3, `canvas and header redrawn: ${JSON.stringify(after.report)}`);
     // With the canvas on, the drop's picture holds the list's canvas and reading it back waits for the graphics card
-    // to draw the list (Windows: up to ~30ms a read): no read while the page scrolls, one once it stops.
-    const readsOn = await readsWhileScrolling(page);
-    assert.ok(readsOn.dropShown && readsOn.glass && readsOn.during <= 1 && readsOn.after >= 1, `drop reads only once the page stops: ${JSON.stringify(readsOn)}`);
+    // to draw the list (Windows: up to ~30ms a read): never inside a frame, only once the drop has not retaken its
+    // picture for 180ms (the page stopped), and once after the scroll ends.
+    const readsOn = await dropReads(page);
+    assert.ok(readsOn.dropShown && readsOn.glass && readsOn.takes >= 2 && readsOn.inFrame === 0 && readsOn.afterStop >= 1 && readsOn.sinceTake.every(ms => ms === null || ms >= 170),
+      `drop reads only once the page stops: ${JSON.stringify(readsOn)}`);
     // Endless animations in the list run only in the view. The loading shimmer of a card below the view holds
     // still: it redrew the whole canvas and the header glass every frame while nothing moved (a stutter on
     // Windows). A card in the view still shimmers while it loads.
@@ -361,9 +387,9 @@ const shimmerBelow = (page) => page.evaluate(() => {
     assert.equal(await shimmerBelow(off.page), 'running', 'without the canvas the shimmer is production\'s');
     assert.deepEqual(await boxesAt(off.page, 1500), mediaOn, 'media boxes as without the canvas');
     const dropOff = await dropGlass(off.page);
-    // Without the canvas the drop reads while the page scrolls, as in production (at most every 160ms).
-    const readsOff = await readsWhileScrolling(off.page);
-    assert.ok(readsOff.dropShown && readsOff.glass && readsOff.during >= 3, `without the canvas the drop reads as production does: ${JSON.stringify(readsOff)}`);
+    // Without the canvas the drop reads inside the frames while the page scrolls, as in production (at most every 160ms).
+    const readsOff = await dropReads(off.page);
+    assert.ok(readsOff.dropShown && readsOff.glass && readsOff.inFrame >= 1, `without the canvas the drop reads as production does: ${JSON.stringify(readsOff)}`);
     // Not darker than without the canvas (it was the dark placeholder, about a third as light). It need not match:
     // without the canvas the glass's picture is production's own drawing of the page, which gives the cards'
     // round download buttons a dark ring; with the canvas it is the browser's.
