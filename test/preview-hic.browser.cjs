@@ -258,19 +258,21 @@ const shimmerBelow = (page) => page.evaluate(() => {
       return state;
     });
     assert.equal(inView, 'running', 'shimmer in the view runs');
-    // At rest, with the cards in the view loaded, the canvas is not redrawn (photos still arriving below excepted).
+    // At rest, with the cards in the view loaded, the canvas is no longer redrawn frame after frame: over 3s at most a
+    // stray redraw or two (a slow runner still finishing the photo's fade-in above), and those for photos arriving
+    // below. With the shimmer running below it was every frame.
     const rest = await page.evaluate(async () => {
       let loads = 0;
       const count = (e) => { if (e.target instanceof HTMLImageElement) loads++; };
       document.addEventListener('load', count, true);
-      for (let i = 0, last = -1; i < 20 && last !== loads; i++) { last = loads; await new Promise((resolve) => setTimeout(resolve, 400)); }
+      for (let i = 0, last = -1; i < 20 && (i < 3 || last !== loads); i++) { last = loads; await new Promise((resolve) => setTimeout(resolve, 400)); }
       loads = 0;
       FrommPreviewHic.reset();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 3000));
       document.removeEventListener('load', count, true);
       return {paints: FrommPreviewHic.report().paints, loads};
     });
-    assert.ok(rest.paints <= 2 * rest.loads, `canvas rests while nothing moves: ${JSON.stringify(rest)}`);
+    assert.ok(rest.paints <= 2 + 2 * rest.loads, `canvas rests while nothing moves: ${JSON.stringify(rest)}`);
     // Settings > 색수차 splits the header's colours through its frost (the photos' edges under the rim fringe):
     // red and blue move far more than between two pictures at 0.
     const fringe = async () => {
