@@ -393,9 +393,6 @@ const shimmerBelow = (page) => page.evaluate(() => {
     assert.equal(await shimmerBelow(off.page), 'running', 'without the canvas the shimmer is production\'s');
     assert.deepEqual(await boxesAt(off.page, 1500), mediaOn, 'media boxes as without the canvas');
     const dropOff = await dropGlass(off.page);
-    // Without the canvas the drop reads inside the frames while the page scrolls, as in production (at most every 160ms).
-    const readsOff = await dropReads(off.page);
-    assert.ok(readsOff.dropShown && readsOff.glass && readsOff.inFrame >= 1, `without the canvas the drop reads as production does: ${JSON.stringify(readsOff)}`);
     // Not darker than without the canvas (it was the dark placeholder, about a third as light). It need not match:
     // without the canvas the glass's picture is production's own drawing of the page, which gives the cards'
     // round download buttons a dark ring; with the canvas it is the browser's.
@@ -409,6 +406,16 @@ const shimmerBelow = (page) => page.evaluate(() => {
     const chatOff = await chatBoxes(off.page);
     assert.deepEqual(chatOff, chatOn, 'conversation opens at the same place, same boxes: ' + firstDiff(rowsOn, await listRows(off.page)));
     assert.deepEqual(off.errors, []);
+    // Without the canvas the drop reads inside the frames while the page scrolls, as in production (at most every
+    // 160ms). On a page of its own: scrolling the gallery just before the conversation opened once left a slow runner's
+    // conversation at the top without its older messages (gallery work still running after the switch).
+    await off.page.close();
+    const drop = await open(context, server.url);
+    await drop.page.evaluate(() => scrollTo(0, 1500));
+    await drop.page.waitForTimeout(1000);
+    const readsOff = await dropReads(drop.page);
+    assert.ok(readsOff.dropShown && readsOff.glass && readsOff.inFrame >= 1, `without the canvas the drop reads as production does: ${JSON.stringify(readsOff)}`);
+    assert.deepEqual(drop.errors, []);
     console.log(`preview HTML-in-Canvas every tab ok in ${browser.version()}: ${JSON.stringify(after.report)}`);
   } finally {
     await browser.close();
