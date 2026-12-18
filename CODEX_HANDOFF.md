@@ -5,6 +5,7 @@
 - Fix: `vendor/liquid-glass-webgl/engine.js` (preview copy) reads optional `scale`, `every` (ms) and `fade` (ms; 0 = at once and no glance) from a reflection; the picture's scale is kept per picture (`a.scale`, used for `uAroundBox`/`uAroundScale`). `preview-hic.js` header glass: `reflection: { live: true, every: 0, fade: 0, scale: 0.25 }`, so the reflection is retaken with every header redraw (every canvas paint) by a GPU-side drawImage of the stage canvas. `report().headerAround` counts reflection pictures. Workflow greps the engine change.
 - Measured here (swiftshader, specular 30, 1.5s rAF scroll): before 0 reflection pictures during the scroll and 1 glance readback after it; after 4 during the scroll (= header pictures), 0 glance readbacks.
 - Test: with specular 30, a 1.5s scroll gives `headerAround >= 2` and no getImageData from engine.js (outside lens-glass.js); fails on the previous build. Full test passes in Chrome, Chromium, 1 core, and 1 core slowed 6x.
+- Deployed: preview main 5dab40c, run 50225725400 passed first time. Live: previewWorkflowCommit 5dab40c, `preview-hic.js?v=preview-5dab40c6de1a`; on the live site with specular 30 a 1.5s scroll gave 4 reflection pictures during the scroll, 0 glance readbacks, 0 page errors. Windows numbers still to come from the user.
 
 # 2026-12-18 — Scroll-to-top drop stuck on one colour (preview only, branch claude/lucid-keller-1ce1mk)
 
