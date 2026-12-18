@@ -36,7 +36,13 @@ async function open(context, url) {
     const P = CanvasRenderingContext2D.prototype, draw = P.drawImage, read = P.getImageData;
     const stack = () => { const limit = Error.stackTraceLimit; Error.stackTraceLimit = 80; const s = new Error().stack; Error.stackTraceLimit = limit; return s; };
     P.drawImage = function (src, ...rest) {
-      if (window.__dropLogOn && src instanceof HTMLCanvasElement && src.classList.contains('preview-hic-stage') && /lens-glass\.js/.test(stack())) log.push({type: 'take', at: performance.now()});
+      const ours = src instanceof HTMLCanvasElement && src.classList.contains('preview-hic-stage') && /lens-glass\.js/.test(stack());
+      if (window.__dropLogOn && ours) log.push({type: 'take', at: performance.now()});
+      // dropFollows(): the scroll-to-top drop's picture of the page (the canvas drawn at minus the drop's corner).
+      if (ours && rest.length === 4) {
+        const r = document.querySelector('#scrollTopBtn')?.getBoundingClientRect();
+        if (r && Math.abs(rest[0] + r.left) < 3 && Math.abs(rest[1] + r.top) < 3) window.__dropPicture = this.canvas;
+      }
       return draw.call(this, src, ...rest);
     };
     P.getImageData = function (...args) {
@@ -147,9 +153,7 @@ const dropGlass = async (page) => {
 // every frame) and until it has read once after: whether each ran inside a drawing frame (engine.js on the stack: the frame
 // waits for it) or from a timer afterwards, and how long after the drop last retook its picture of the canvas.
 // (Not how many: a slow runner draws a frame every few hundred ms, and the page rests between them.) Run before the
-// drop has hidden once: production's drop glass stops retaking its picture after it hides at the top and shows
-// again (faded out, it is suspended, and resuming does not make it visible again: js/web-webgl-glass.js), with or
-// without the canvas.
+// drop has hidden once (dropTrip() covers it hiding and showing again).
 const dropReads = (page) => page.evaluate(async () => {
   const log = window.__dropLog;
   log.length = 0;
@@ -176,6 +180,46 @@ const shimmerBelow = (page) => page.evaluate(() => {
   const below = [...document.querySelectorAll('#timeline .thumb:not(.media-ready)')].find(t => t.getBoundingClientRect().top > vh + 100);
   return below ? getComputedStyle(below).animationPlayState : 'none below';
 });
+// Whether the scroll-to-top drop's picture of the page shows what the canvas shows under the drop's middle now
+// (waits up to 5s for it). It kept a picture from before the canvas redrew: the photos' dark placeholder (a black drop
+// from its first showing on), or the list before a jump.
+const dropFollows = (page) => page.evaluate(async () => {
+  const px = (ctx, x, y) => [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3);
+  const look = () => {
+    const btn = document.querySelector('#scrollTopBtn'), r = btn.getBoundingClientRect(), pic = window.__dropPicture;
+    const stage = document.querySelector('.preview-hic-stage'), sr = stage.getBoundingClientRect();
+    const one = new OffscreenCanvas(1, 1).getContext('2d');
+    one.drawImage(stage, (r.left + r.width / 2 - sr.left) * stage.width / sr.width, (r.top + r.height / 2 - sr.top) * stage.height / sr.height, 1, 1, 0, 0, 1, 1);
+    const shown = pic ? px(pic.getContext('2d'), pic.width >> 1, pic.height >> 1) : null, under = px(one, 0, 0);
+    return {y: Math.round(scrollY), shown, under, same: !!shown && shown.every((v, k) => Math.abs(v - under[k]) <= 12)};
+  };
+  let last = look();
+  for (let i = 0; i < 50 && !last.same; i++) { await new Promise((resolve) => setTimeout(resolve, 100)); last = look(); }
+  return last;
+});
+// The drop over the photos as a person meets it: the mouse wheel down from the top (the drop shows for the first time),
+// a step further, then back to the top (it fades out) and down again at two places. Production's drop glass froze on
+// its last picture once it had faded out (resuming did not show it again: js/web-webgl-glass.js, fixed in the build).
+const dropTrip = async (page, canvas) => {
+  const at = async (y) => { await page.evaluate((y) => scrollTo(0, y), y); await page.waitForTimeout(600); };
+  await page.mouse.move(700, 500);
+  for (let i = 0; i < 14; i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(80); }
+  await page.waitForTimeout(1000);
+  const trip = {first: canvas ? await dropFollows(page) : null};
+  await at(await page.evaluate(() => scrollY + 230));
+  trip.step = canvas ? await dropFollows(page) : null;
+  await at(0);
+  await page.waitForTimeout(1400);
+  trip.hidden = await page.evaluate(() => getComputedStyle(document.querySelector('#scrollTopBtn')).opacity);
+  await at(1500);
+  trip.back = canvas ? await dropFollows(page) : null;
+  trip.glassBack = await dropGlass(page);
+  await at(1730);
+  trip.again = canvas ? await dropFollows(page) : null;
+  trip.glassAgain = await dropGlass(page);
+  trip.moves = trip.glassBack.some((v, k) => Math.abs(v - trip.glassAgain[k]) > 10);
+  return trip;
+};
 (async () => {
   const server = await serve();
   const channel = process.env.PREVIEW_HIC_CHANNEL || undefined;
@@ -384,9 +428,19 @@ const shimmerBelow = (page) => page.evaluate(() => {
     await page.evaluate(() => FrommGlassSettings.set({enabled:true}, {immediate:true}));
     await page.waitForFunction(() => window.FrommPreviewHic.on);
     assert.deepEqual(errors, []);
-    // Off switch: every tab as before, and the same boxes at the same scroll (the canvas changes no layout).
-    await page.evaluate(() => localStorage.setItem('fromm.previewHic', 'off'));
     await page.close();
+    // The scroll-to-top drop follows the photos under it with the canvas on, on a page of its own (the only one open):
+    // from its first showing (not the dark placeholder), after a step, and after it faded out at the top and showed again.
+    const follow = await open(context, server.url);
+    await follow.page.waitForFunction(() => window.FrommPreviewHic.on);
+    await follow.page.waitForTimeout(1500);
+    const tripOn = await dropTrip(follow.page, true);
+    assert.ok(tripOn.first.same && tripOn.step.same && tripOn.back.same && tripOn.again.same, `the drop's picture shows the canvas under it: ${JSON.stringify(tripOn)}`);
+    assert.ok(tripOn.hidden === '0' && tripOn.moves, `the drop glass moves on after it hid at the top: ${JSON.stringify(tripOn)}`);
+    assert.deepEqual(follow.errors, []);
+    // Off switch: every tab as before, and the same boxes at the same scroll (the canvas changes no layout).
+    await follow.page.evaluate(() => localStorage.setItem('fromm.previewHic', 'off'));
+    await follow.page.close();
     const off = await open(context, server.url);
     await off.page.waitForTimeout(500);
     assert.equal(await off.page.locator('.preview-hic-stage').count(), 0);
@@ -415,6 +469,11 @@ const shimmerBelow = (page) => page.evaluate(() => {
     await drop.page.waitForTimeout(1000);
     const readsOff = await dropReads(drop.page);
     assert.ok(readsOff.dropShown && readsOff.glass && readsOff.inFrame >= 1, `without the canvas the drop reads as production does: ${JSON.stringify(readsOff)}`);
+    // Without the canvas too, the drop glass moves on after it hid at the top (production's freeze, fixed in the build).
+    await drop.page.evaluate(() => scrollTo(0, 0));
+    await drop.page.waitForTimeout(1000);
+    const tripOff = await dropTrip(drop.page, false);
+    assert.ok(tripOff.hidden === '0' && tripOff.moves, `without the canvas the drop glass moves on after it hid at the top: ${JSON.stringify(tripOff)}`);
     assert.deepEqual(drop.errors, []);
     console.log(`preview HTML-in-Canvas every tab ok in ${browser.version()}: ${JSON.stringify(after.report)}`);
   } finally {

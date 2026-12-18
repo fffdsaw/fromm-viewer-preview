@@ -61,6 +61,7 @@ jobs:
           grep -q 'fromm-preview-painted' _site/vendor/liquid-glass-webgl/lens-glass.js
           grep -q 'fromm-preview-painted' _site/vendor/liquid-glass-webgl/card-glass.js
           grep -Fq "if (document.documentElement.classList.contains('preview-hic')) {" _site/vendor/liquid-glass-webgl/lens-glass.js
+          grep -Fq "glass.view.visible=r.bottom>0" _site/js/web-webgl-glass.js
           grep -q 'radialSplit' _site/vendor/liquid-glass-webgl/engine.js
           test -f _site/vendor/liquid-glass-webgl/LICENSE
           test -f _site/vendor/meapri/liquid-glass.js

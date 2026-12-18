@@ -10,6 +10,8 @@ Only these differ from production (fffdsaw/fromm-viewer at SOURCE_SHA):
   IntersectionObservers measuring list items against the canvas's box (preview-observe.js), production's
   glass retaking its picture after the canvas draws a loaded photo (lens-glass.js, card-glass.js), and the
   drops reading how light the page under them is only once it stops while the canvas is on (lens-glass.js);
+- production's paused glass (the scroll-to-top drop faded out at the top) drawn again when it resumes
+  (js/web-webgl-glass.js; a production bug, fixed here only);
 - the WebGL glass engine copy whose frost shows the colour split (vendor/liquid-glass-webgl/engine.js);
 - script and style versions tagged with this build, so a deploy never mixes with cached files.
 The production repository is never written.
@@ -121,6 +123,15 @@ edit("vendor/liquid-glass-webgl/lens-glass.js",
       "      return;\n"
       "    }\n",
       "lens-glass.js: with the canvas on, read the drop's lightness once the page stops"))
+
+# Production bug, fixed here only: a control whose glass is paused (the scroll-to-top drop faded out at the top)
+# has its glass hidden from the engine (view.visible = false). Resuming did not show it again, and the glass's own
+# IntersectionObserver never fires (the drop stays on screen; only its opacity changes), so the drop kept the last
+# picture it drew: one flat colour that no longer followed the page. Resuming shows it again while on screen.
+edit("js/web-webgl-glass.js",
+     ("resume(){face.suspended=false;glass.refresh?.();glass.view.dirty=true;},",
+      "resume(){face.suspended=false;const r=el.getBoundingClientRect();glass.view.visible=r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth;glass.refresh?.();glass.view.dirty=true;},",
+      "web-webgl-glass.js: a resumed glass is drawn again"))
 
 # Every script and style URL carries this build's version (production tags change only when a file does).
 tagged = 0

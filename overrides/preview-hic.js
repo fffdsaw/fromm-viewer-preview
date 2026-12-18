@@ -402,30 +402,41 @@ function activate() {
   // under it loads or a fade ends; with the canvas on, that change shows only after the next redraw. Those
   // elements are told again right after it ('fromm-preview-painted', which the build adds to lens-glass.js and card-glass.js).
   // A photo can be drawn before its load event: then no redraw follows, and those elements are told two frames
-  // later instead (the canvas already shows them).
-  const shown = new Set();
+  // later instead (the canvas already shows them). Told that early, they are told once more after the next
+  // redraw: on a slow frame the redraw comes after those two frames, and a picture taken in between would
+  // keep the photo's dark placeholder (the scroll-to-top drop stayed black until the next scroll).
+  const shown = new Set(), early = new Set();
   let late = 0;
-  const tell = () => {
-    if (!shown.size) return;
-    const list = [...shown];
+  const tell = (painted) => {
+    const list = new Set(shown);
+    if (painted) { for (const el of early) list.add(el); early.clear(); }
+    else for (const el of shown) early.add(el);
     shown.clear();
     for (const el of list) if (el.isConnected) el.dispatchEvent(new Event('fromm-preview-painted'));
   };
   const settled = (e) => {
     if (!(e.target instanceof Element)) return;
     shown.add(e.target);
-    if (!late) late = requestAnimationFrame(() => { late = requestAnimationFrame(() => { late = 0; tell(); }); });
+    if (!late) late = requestAnimationFrame(() => { late = requestAnimationFrame(() => { late = 0; tell(false); }); });
   };
   const settledOn = ['load', 'loadeddata', 'transitionend', 'animationend'];
   for (const type of settledOn) scroller.addEventListener(type, settled, true);
   s.observers.push(() => { cancelAnimationFrame(late); for (const type of settledOn) scroller.removeEventListener(type, settled, true); });
+  // The glass also retakes its picture when the page scrolls, in the frame before the canvas redraws at the new
+  // position, and photos coming back into view after a jump (맨 위로, then back down) show their dark placeholder
+  // for a frame or two before they are decoded again, with no event. Every redraw up to two seconds after the list
+  // moved tells the glass too (from the list's box, which lies under every glass), or a drop would keep that
+  // picture until the next scroll.
+  let paintedTop = scroller.scrollTop, movedAt = -1e9;
   canvas.onpaint = () => {
     const t0 = performance.now();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawElementImage(scroller, 0, 0, canvas.width, canvas.height);
     stats.paints++; stats.drawMs += performance.now() - t0;
     s.card?.redraw();
-    tell();
+    if (scroller.scrollTop !== paintedTop) { paintedTop = scroller.scrollTop; movedAt = t0; }
+    if (t0 - movedAt < 2000) shown.add(scroller);
+    tell(true);
   };
   refit();
   s.card = mountHeaderGlass(header, canvas);
