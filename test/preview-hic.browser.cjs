@@ -359,17 +359,62 @@ const dropTrip = async (page, canvas) => {
       return {...calls, backdrop: document.querySelector('.viewer-header').dataset.backdrop || null};
     });
     assert.ok(under.all > 0 && under.inFrame === 0 && under.backdrop === 'media', `what lies under the header, looked at between frames: ${JSON.stringify(under)}`);
+    // The gap outside the header's rounded bottom-left corner takes the page colour with a photo crossing the
+    // header's bottom edge (the scroll edge reaches up behind the corners): it showed the photo's square edge.
+    const corner = await page.evaluate(async () => {
+      const h = document.querySelector('.viewer-header'), radius = parseFloat(getComputedStyle(h).borderBottomLeftRadius) || 0;
+      const imgs = [...document.querySelectorAll('#timeline img')], left = Math.min(...imgs.map(i => i.getBoundingClientRect().left));
+      const img = imgs.find(i => i.getBoundingClientRect().left === left && i.getBoundingClientRect().top > 300);
+      let r = img.getBoundingClientRect(), hr = h.getBoundingClientRect();
+      scrollTo(0, scrollY + r.top + r.height / 2 - hr.bottom);
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      r = img.getBoundingClientRect(); hr = h.getBoundingClientRect();
+      // A point on the photo, 2px above the header's bottom edge, outside the corner's curve.
+      const x = Math.ceil(r.left) + 1, y = Math.floor(hr.bottom) - 2;
+      const curve = hr.left + radius - Math.sqrt(radius * radius - (radius - (hr.bottom - y)) ** 2);
+      const edge = document.querySelector('.pc-scroll-edge'), probe = document.createElement('i');
+      probe.style.color = edge ? getComputedStyle(edge).getPropertyValue('--edge-color').trim() : '';
+      document.body.append(probe);
+      const bg = getComputedStyle(probe).color.match(/\d+/g).slice(0, 3).map(Number);
+      probe.remove();
+      return {x, y, inGap: x < curve - 1 && r.top < y && r.bottom > y, onPhoto: document.elementsFromPoint(x, y).includes(img), edgeShown: !!edge && !edge.hidden, page: bg};
+    });
+    const cornerShot = async () => (await page.screenshot({clip: {x: corner.x, y: corner.y, width: 1, height: 1}})).toString('base64');
+    let cornerColour = null;
+    for (let i = 0; i < 10; i++) {
+      cornerColour = await page.evaluate(async (s) => {
+        const bmp = await createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob());
+        const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d');
+        ctx.drawImage(bmp, 0, 0);
+        return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      }, await cornerShot());
+      if (cornerColour.every((v, k) => Math.abs(v - corner.page[k]) <= 16)) break;
+      await page.waitForTimeout(300);
+    }
+    assert.ok(corner.inGap && corner.onPhoto && corner.edgeShown && cornerColour.every((v, k) => Math.abs(v - corner.page[k]) <= 16),
+      `the header's bottom corner gap shows the page colour, not the photo: ${JSON.stringify({...corner, cornerColour})}`);
     // The stutter log: a frame that keeps the main thread 80ms while the page scrolls shows in report().slow with
-    // its drawing time.
+    // its drawing time, and in which part: held in a frame callback ('code'), or in the canvas's paint event
+    // ('paint', after layout). The parts add up to the drawing time.
     const stutter = await page.evaluate(async () => {
       FrommPreviewHic.reset();
-      // Ten frames (a slow runner draws a few a second), the third one held 80ms, then two more to log the last.
-      let n = 0;
-      await new Promise((resolve) => { const step = () => { if (++n > 12) return resolve(); if (n <= 10) scrollBy(0, 40); if (n === 3) { const t = performance.now(); while (performance.now() - t < 80); } requestAnimationFrame(step); }; requestAnimationFrame(step); });
-      return FrommPreviewHic.report();
+      const hold = () => { const t = performance.now(); while (performance.now() - t < 80); };
+      // Ten frames (a slow runner draws a few a second): the third one held 80ms in its callback, the first
+      // canvas redraw from the sixth on held 80ms, then two more to log the last.
+      let n = 0, held = false;
+      const canvas = document.querySelector('canvas.preview-hic-stage');
+      const paint = () => { if (n >= 6 && !held) { held = true; hold(); } };
+      canvas.addEventListener('paint', paint);
+      await new Promise((resolve) => { const step = () => { if (++n > 12) return resolve(); if (n <= 10) scrollBy(0, 40); if (n === 3) hold(); requestAnimationFrame(step); }; requestAnimationFrame(step); });
+      canvas.removeEventListener('paint', paint);
+      return {...FrommPreviewHic.report(), held};
     });
-    assert.ok(typeof stutter.over20ms === 'number' && typeof stutter.drawingP50 === 'number' && stutter.slow.some(e => e.ms >= 75 && e.drawing >= 70 && typeof e.hits === 'number' && typeof e.copies === 'number'),
-      `stutter log in report(): ${JSON.stringify({over20ms: stutter.over20ms, drawingP50: stutter.drawingP50, slow: stutter.slow})}`);
+    const parted = stutter.slow.filter(e => typeof e.code === 'number');
+    assert.ok(typeof stutter.over20ms === 'number' && typeof stutter.drawingP50 === 'number' && stutter.slow.some(e => e.ms >= 75 && e.drawing >= 70 && typeof e.hits === 'number' && typeof e.copies === 'number')
+      && ['code', 'layout', 'paint'].every(k => typeof stutter[k + 'P50'] === 'number' && typeof stutter[k + 'P95'] === 'number')
+      && stutter.held && parted.some(e => e.code >= 70) && parted.some(e => e.paint >= 70)
+      && parted.every(e => e.layout >= 0 && Math.abs(e.code + e.layout + e.paint - e.drawing) <= 3),
+      `stutter log in report(): ${JSON.stringify({over20ms: stutter.over20ms, drawingP50: stutter.drawingP50, held: stutter.held, parts: [stutter.codeP50, stutter.layoutP50, stutter.paintP50], slow: stutter.slow})}`);
     // Settings > 색수차 splits the header's colours through its frost (the photos' edges under the rim fringe):
     // red and blue move far more than between two pictures at 0.
     const fringe = async () => {

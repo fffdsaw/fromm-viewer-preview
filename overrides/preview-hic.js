@@ -17,8 +17,9 @@
  * run only while in the view: outside it they hold still and the canvas rests when nothing moves.
  *
  * Turn off: localStorage.setItem('fromm.previewHic','off') and reload; on again: removeItem.
- * Numbers while scrolling: FrommPreviewHic.report() in the console (frame gaps, pixel reads back from the
- * graphics card, what the slow frames spent their time on, and a log of each frame over 20ms: report().slow).
+ * Numbers while scrolling: FrommPreviewHic.report() in the console (frame gaps, each frame's time in code,
+ * layout and paint, pixel reads back from the graphics card, what the slow frames spent their time on, and a log
+ * of each frame over 20ms: report().slow).
  */
 import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-20261215';
 // Production's check: WebGL glass only on a graphics card (software WebGL takes 100ms+ a frame), or when
@@ -62,7 +63,7 @@ function look() {
   };
 }
 
-const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], work: [], slow: [], scrolling: false, plain: 0, reads: [], long: [] };
+const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], work: [], parts: { code: [], layout: [], paint: [] }, slow: [], scrolling: false, plain: 0, reads: [], long: [] };
 // Running counts for the stutter log (report().slow): what happened between one frame and the next.
 const count = { paints: 0, drawMs: 0, header: 0, around: 0, copies: 0, reads: 0, readMs: 0, hits: 0, hitMs: 0, loads: 0 };
 
@@ -122,6 +123,13 @@ style.textContent = `
  * pinned header) belong to the opaque header: under the glass they stay put while the page moves. Production's
  * glass header hides them the same way (themes.css: .glass-light ... ::after{display:none}). */
 :root:root:root.preview-hic :is(.pc-media-row:not([hidden]),.pc-video-list .topbar)::after{display:none!important}
+/* With the page-coloured band behind the header gone (above), the list showed through the gaps outside the
+ * header's rounded bottom corners as square card edges. The scroll edge (themes.css: the page colour the list
+ * dissolves into under the header) reaches 28px up behind the header (corner radius 24px), so those gaps take
+ * the page colour; behind the glass it stays unseen, and below the header it dissolves as before. */
+:root:root:root.preview-hic.glass-light.pc-layout .pc-scroll-edge:not([hidden]){height:52px;margin-bottom:-52px;translate:0 -28px;
+  background:linear-gradient(var(--edge-color) 54%,color-mix(in srgb,var(--edge-color) 70%,transparent) 66%,transparent 84%);
+  -webkit-mask-image:linear-gradient(#000 66%,transparent);mask-image:linear-gradient(#000 66%,transparent)}
 /* The canvas stays put; the box inside it does not scroll by hand (the page does) and follows the page. */
 .preview-hic-stage{position:fixed;top:0;z-index:0;display:block;margin:0;padding:0;border:0}
 .preview-hic-scroll{display:block;box-sizing:border-box;overflow:hidden;overflow-anchor:none}
@@ -290,35 +298,66 @@ for (const name of ['scrollIntoView', 'scrollIntoViewIfNeeded']) {
 
 // A message posted from a frame's callback arrives once the frame's drawing on the main thread is done.
 const drawn = new MessageChannel();
-let drawnAt = 0;
-drawn.port1.onmessage = () => { drawnAt = performance.now(); };
+let drawnAt = 0, drawnFor = -1;
+drawn.port1.onmessage = (e) => { drawnFor = e.data; drawnAt = performance.now(); if (stats.scrolling) requestAnimationFrame(lastCallback); };
+// Each frame in three parts for the stutter log: from the frame's start until the page's frame callbacks are
+// done ('code': input and scroll events, then the callbacks: the glass engine drawing, animations, this log),
+// then style and layout ('layout': until a ResizeObserver, which runs right after layout), then the drawing
+// ('paint': the canvas redraw, the browser's painting and handing the frame to the graphics card, until the
+// message above). The callbacks' end is a callback asked for after the frame before was laid out, again once it
+// was drawn (the message: the glass asks for its drawing in the canvas's paint event), and again after this
+// frame's scroll event (a listener kept last), so it runs after the page's own: the latest one counts. One asked
+// for later still (a timer between frames, in a frame without a scroll event) counts as layout.
+let frame = { t: -1, end: 0, laid: 0 };
+const lastCallback = (now) => { if (frame.t === now) frame.end = performance.now(); };
+const laidOut = new ResizeObserver(() => {
+  frame.laid = performance.now();
+  if (stats.scrolling) requestAnimationFrame(lastCallback);
+});
+const scrolled = () => {
+  if (stats.scrolling) requestAnimationFrame(lastCallback);
+  // Back to the end of the window's scroll listeners.
+  removeEventListener('scroll', scrolled);
+  addEventListener('scroll', scrolled, { passive: true });
+};
+addEventListener('scroll', scrolled, { passive: true });
+const keep = (list, v) => { list.push(v); if (list.length > 2000) list.splice(0, list.length - 2000); };
 function frames() {
   // Frame gaps while the page scrolls (until 300ms after the last scroll event). A gap over 20ms goes into the
   // stutter log with how long the frame before it kept the main thread ('drawing': from its start until its
-  // drawing was done), the time after that until this frame ('between': other work, or waiting on the graphics
-  // card), and what happened in between (canvas redraws, header pictures, rim pictures, canvas copies, pixel reads,
-  // hit tests, photos loaded).
+  // drawing was done, and that in parts: 'code', 'layout', 'paint'), the time after that until this frame
+  // ('between': other work, or waiting on the graphics card), and what happened in between (canvas redraws,
+  // header pictures, rim pictures, canvas copies, pixel reads, hit tests, photos loaded).
   if (stats.scrolling) return;
   stats.scrolling = true;
   let last = 0, before = { ...count }, tickAt = performance.now();
   const tick = (now) => {
+    const done = frame;
+    frame = { t: now, end: 0, laid: 0 };
+    // A ResizeObserver tells of a box it starts to watch after the next layout: this frame's.
+    if (stage) { laidOut.unobserve(stage.place); laidOut.observe(stage.place); }
     if (last) {
-      // No message yet, or one after this frame began: the last frame's work ran into this one.
-      const gap = now - last, busy = drawnAt > last ? Math.min(gap, drawnAt - last) : gap;
-      stats.gaps.push(gap);
-      stats.work.push(busy);
+      // No message yet from the last frame: its work ran into this one.
+      const gap = now - last, busy = drawnFor === last ? Math.min(gap, drawnAt - last) : gap;
+      keep(stats.gaps, gap);
+      keep(stats.work, busy);
+      // The parts add up to 'drawing' (a frame that ran over: the next one's start is the time it was due).
+      const cut = (t) => Math.min(t, last + busy);
+      const parts = done.t === last && done.end && done.laid >= done.end
+        ? { code: cut(done.end) - last, layout: cut(done.laid) - cut(done.end), paint: last + busy - cut(done.laid) } : null;
+      if (parts) for (const k in parts) keep(stats.parts[k], parts[k]);
       if (gap > 20) {
         const d = {};
         for (const k in count) d[k] = Math.round((count[k] - before[k]) * 10) / 10;
-        stats.slow.push({ ms: Math.round(gap), drawing: Math.round(busy), between: Math.round(gap - busy), ...d });
+        const split = {};
+        for (const k of ['code', 'layout', 'paint']) split[k] = parts ? Math.round(parts[k]) : null;
+        stats.slow.push({ ms: Math.round(gap), drawing: Math.round(busy), between: Math.round(gap - busy), ...split, ...d });
         if (stats.slow.length > 300) stats.slow.shift();
       }
     }
     before = { ...count };
     last = now;
-    drawn.port2.postMessage(0);
-    if (stats.gaps.length > 2000) stats.gaps.splice(0, stats.gaps.length - 2000);
-    if (stats.work.length > 2000) stats.work.splice(0, stats.work.length - 2000);
+    drawn.port2.postMessage(now);
     // On while the page scrolled since the last frame (however slow the frames) or in the last 300ms.
     const at = performance.now();
     if (stage && (stage.scrolledAt >= tickAt || at - stage.scrolledAt < 300)) { tickAt = at; requestAnimationFrame(tick); } else stats.scrolling = false;
@@ -538,10 +577,13 @@ window.FrommPreviewHic = {
       paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0,
       headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0, headerAround: stats.around,
       frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over20ms: g.filter((x) => x > 20).length, over50ms: g.filter((x) => x > 50).length,
-      drawingP50: pct(stats.work, 0.5), drawingP95: pct(stats.work, 0.95), slow: [...stats.slow].sort((a, b) => b.ms - a.ms).slice(0, 8),
+      drawingP50: pct(stats.work, 0.5), drawingP95: pct(stats.work, 0.95),
+      codeP50: pct(stats.parts.code, 0.5), layoutP50: pct(stats.parts.layout, 0.5), paintP50: pct(stats.parts.paint, 0.5),
+      codeP95: pct(stats.parts.code, 0.95), layoutP95: pct(stats.parts.layout, 0.95), paintP95: pct(stats.parts.paint, 0.95),
+      slow: [...stats.slow].sort((a, b) => b.ms - a.ms).slice(0, 8),
       readbacks: r.length, readMsP50: pct(r, 0.5), readMsP95: pct(r, 0.95), readMsMax: pct(r, 1),
       longFrames: stats.long.length, longest: [...stats.long].sort((a, b) => b.ms - a.ms).slice(0, 5),
     };
   },
-  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.work.length = 0; stats.slow.length = 0; stats.reads.length = 0; stats.long.length = 0; },
+  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.work.length = 0; for (const k in stats.parts) stats.parts[k].length = 0; stats.slow.length = 0; stats.reads.length = 0; stats.long.length = 0; },
 };
