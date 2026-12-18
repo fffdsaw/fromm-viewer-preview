@@ -12,7 +12,8 @@ Only these differ from production (fffdsaw/fromm-viewer at SOURCE_SHA):
   drops reading how light the page under them is only once it stops while the canvas is on (lens-glass.js);
 - production's paused glass (the scroll-to-top drop faded out at the top) drawn again when it resumes
   (js/web-webgl-glass.js; a production bug, fixed here only);
-- the WebGL glass engine copy whose frost shows the colour split (vendor/liquid-glass-webgl/engine.js);
+- the WebGL glass engine copy whose frost shows the colour split and whose rim reflection can be retaken with
+  every redraw, without a fade (vendor/liquid-glass-webgl/engine.js);
 - script and style versions tagged with this build, so a deploy never mixes with cached files.
 The production repository is never written.
 """

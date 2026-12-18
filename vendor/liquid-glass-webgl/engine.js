@@ -1938,6 +1938,7 @@ function createEngine() {
             left: 0,
             top: 0,
             reach: 0,
+            scale: AROUND_SCALE,
             due: true,
             timer: 0,
             busy: false
@@ -1947,14 +1948,18 @@ function createEngine() {
       seen = a;
       const taken = a;
       const reach = clamp(f.height * MIRROR.reach, MIRROR.reachMin, Math.max(MIRROR.reachMin, MIRROR.reachMax));
-      const aw = Math.max(2, Math.ceil((m.width + 2 * reach) * AROUND_SCALE));
-      const ah = Math.max(2, Math.ceil((m.height + 2 * reach) * AROUND_SCALE));
+      // (Preview change) A reflection may give its own picture scale (`scale`), how often it is retaken at most
+      // (`every`, ms) and how long a new picture takes to come in (`fade`, ms; 0: at once, and the pictures are not
+      // compared, which reads them back from the graphics card).
+      const sc = f.scale ?? AROUND_SCALE, every = f.every ?? AROUND_EVERY;
+      const aw = Math.max(2, Math.ceil((m.width + 2 * reach) * sc));
+      const ah = Math.max(2, Math.ceil((m.height + 2 * reach) * sc));
       const now = performance.now();
-      if (refresh || f.live && repaint || a.w !== aw || a.h !== ah || a.reach !== reach) a.due = true;
+      if (refresh || f.live && repaint || a.w !== aw || a.h !== ah || a.reach !== reach || a.scale !== sc) a.due = true;
       if (a.due && a.w && v.around === "moving" && !f.live) {
       } else if (a.due && a.w && busy && !f.live && now - a.at < AROUND_WAIT) {
         a.busy = true;
-      } else if (a.due && a.w && now - a.at < AROUND_EVERY) {
+      } else if (a.due && a.w && now - a.at < every) {
         if (!a.timer)
           a.timer = window.setTimeout(
             () => {
@@ -1963,7 +1968,7 @@ function createEngine() {
               v.repaint = true;
               wake();
             },
-            AROUND_EVERY - (now - a.at)
+            every - (now - a.at)
           );
       } else if (a.due) {
         a.due = false;
@@ -1974,11 +1979,11 @@ function createEngine() {
         const c = around.ctx;
         c.setTransform(1, 0, 0, 1, 0, 0);
         c.clearRect(0, 0, aw, ah);
-        c.setTransform(AROUND_SCALE, 0, 0, AROUND_SCALE, reach * AROUND_SCALE, reach * AROUND_SCALE);
+        c.setTransform(sc, 0, 0, sc, reach * sc, reach * sc);
         f.paint(c, reach);
         picture = a;
         if (a.since && now - a.since >= a.over) settle(a);
-        const over = Math.max(0, f.live ? Math.min(MIRROR.fade, AROUND_EVERY) : MIRROR.fade);
+        const over = Math.max(0, f.fade ?? (f.live ? Math.min(MIRROR.fade, AROUND_EVERY) : MIRROR.fade));
         const same = a.pic.tex !== null && a.w === aw && a.h === ah && a.reach === reach;
         const glanced = over > 0 ? glanceOf(around.canvas) : null;
         if (same && glanced && a.glance && unlike(glanced, a.glance) && mixerOf()) {
@@ -1986,8 +1991,8 @@ function createEngine() {
           a.since = now;
           a.over = over;
           a.even = !!f.live;
-          a.dx = (m.left - a.left) * AROUND_SCALE / aw;
-          a.dy = -(m.top - a.top) * AROUND_SCALE / ah;
+          a.dx = (m.left - a.left) * sc / aw;
+          a.dy = -(m.top - a.top) * sc / ah;
         } else if (!same) a.since = 0;
         a.glance = glanced;
         a.w = aw;
@@ -1996,6 +2001,7 @@ function createEngine() {
         a.left = m.left;
         a.top = m.top;
         a.reach = reach;
+        a.scale = sc;
         pictured.push(a);
         fresh = false;
       }
@@ -2005,8 +2011,8 @@ function createEngine() {
         share = t >= 1 ? 1 : a.even ? t : 0.5 - 0.5 * Math.cos(Math.PI * t);
         if (t < 1) turning.add(v);
       }
-      set("uAroundBox", (a.left - m.left - a.reach) / unit, (a.top - m.top - a.reach) / unit, a.w / AROUND_SCALE / unit, a.h / AROUND_SCALE / unit);
-      set("uAroundScale", AROUND_SCALE * unit);
+      set("uAroundBox", (a.left - m.left - a.reach) / unit, (a.top - m.top - a.reach) / unit, a.w / a.scale / unit, a.h / a.scale / unit);
+      set("uAroundScale", a.scale * unit);
       set("uReach", reach / unit);
     } else {
       set("uAroundBox", 0, 0, 1, 1);

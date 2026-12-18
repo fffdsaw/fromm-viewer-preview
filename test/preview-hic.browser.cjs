@@ -319,6 +319,28 @@ const dropTrip = async (page, canvas) => {
       return {paints: FrommPreviewHic.report().paints, loads};
     });
     assert.ok(rest.paints <= 2 + 2 * rest.loads, `canvas rests while nothing moves: ${JSON.stringify(rest)}`);
+    // With 광택 up, the header's rim shows the colours just outside it (the engine's reflection). It follows the list
+    // while the page scrolls (the engine held it until the page stopped, then faded it in over 0.6s), and reads no
+    // picture back from the graphics card (the fade compared the old and new pictures with getImageData).
+    const rim = await page.evaluate(async () => {
+      FrommGlassSettings.set({specular:30}, {immediate:true});
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      FrommPreviewHic.reset();
+      const P = CanvasRenderingContext2D.prototype, read = P.getImageData;
+      let compared = 0;
+      P.getImageData = function (...args) {
+        const limit = Error.stackTraceLimit; Error.stackTraceLimit = 80; const s = new Error().stack; Error.stackTraceLimit = limit;
+        if (/engine\.js/.test(s) && !/lens-glass\.js/.test(s)) compared++;
+        return read.apply(this, args);
+      };
+      const end = performance.now() + 1500;
+      await new Promise((resolve) => { const step = () => { if (performance.now() > end) return resolve(); scrollBy(0, 40); requestAnimationFrame(step); }; requestAnimationFrame(step); });
+      const r = FrommPreviewHic.report();
+      P.getImageData = read;
+      FrommGlassSettings.reset();
+      return {around: r.headerAround, pictures: r.headerPictures, compared};
+    });
+    assert.ok(rim.around >= 2 && rim.compared === 0, `header rim follows the scroll, nothing read back: ${JSON.stringify(rim)}`);
     // Settings > 색수차 splits the header's colours through its frost (the photos' edges under the rim fringe):
     // red and blue move far more than between two pictures at 0.
     const fringe = async () => {

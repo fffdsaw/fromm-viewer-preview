@@ -62,7 +62,7 @@ function look() {
   };
 }
 
-const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, gaps: [], scrolling: false, plain: 0, reads: [], long: [] };
+const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], scrolling: false, plain: 0, reads: [], long: [] };
 
 // Reading pixels back from the graphics card (getImageData) waits until it has drawn everything before: on
 // Windows, with the canvas on, a stutter (a drop's lightness, lens-glass.js). Timed for report().
@@ -188,9 +188,14 @@ function mountHeaderGlass(host, source) {
         color, border: border || undefined, borderAlpha, borderWidth: o.borderWidth,
         outline: outline ? { ...outline, width: Math.max(0, o.outlineWidth ?? 1) } : undefined,
         surface, edgeClear: 0.2, cursorLight: false, pointerLight: true,
+        // The colours just outside the bar on its rim follow the list while it scrolls: retaken with every redraw
+        // (the engine otherwise holds them while the page scrolls and retakes them once it stops), at a quarter of
+        // the size (the rim shows them blurred), and coming in at once: a fade compares the old and new pictures,
+        // which reads them back from the graphics card (what made Windows stutter).
         reflection: {
-          height: h, live: false,
+          height: h, live: true, every: 0, fade: 0, scale: 0.25,
           paint: (around, reach) => {
+            stats.around++;
             const r = host.getBoundingClientRect();
             around.fillStyle = rgbCss(surface);
             around.fillRect(-reach, -reach, w + 2 * padX + 2 * reach, h + padTop + padBottom + 2 * reach);
@@ -489,11 +494,11 @@ window.FrommPreviewHic = {
     return {
       supported, active: !!stage, tab: typeof state === 'undefined' ? '' : state.filter, plainPictures: stats.plain,
       paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0,
-      headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0,
+      headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0, headerAround: stats.around,
       frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over50ms: g.filter((x) => x > 50).length,
       readbacks: r.length, readMsP50: pct(r, 0.5), readMsP95: pct(r, 0.95), readMsMax: pct(r, 1),
       longFrames: stats.long.length, longest: [...stats.long].sort((a, b) => b.ms - a.ms).slice(0, 5),
     };
   },
-  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = 0; stats.gaps.length = 0; stats.reads.length = 0; stats.long.length = 0; },
+  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.reads.length = 0; stats.long.length = 0; },
 };

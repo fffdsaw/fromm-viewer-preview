@@ -1,3 +1,11 @@
+# 2026-12-18 — Header rim reflection follows the scroll (canvas on, preview only)
+
+- User: the colours on the header rim from just outside the bar change only once scrolling stops, which looks wrong; approved fixing it on the preview and deploying ("응"), without a mockup, on condition that Windows does not stutter.
+- Cause: the engine's mirror reflection (`m.reflection`, active only when 광택 > 0: `light: specular/30`, strength 1e-4 at 0) is held while a scroll box beside the glass scrolls (`v.around = "moving"`), retaken 120ms after the scroll rests, at most every 400ms (`AROUND_EVERY`), and faded in over 600ms; the fade calls `glanceOf` (drawImage into a willReadFrequently canvas + getImageData: a GPU readback, the Windows stall kind). Production's header is the same engine.
+- Fix: `vendor/liquid-glass-webgl/engine.js` (preview copy) reads optional `scale`, `every` (ms) and `fade` (ms; 0 = at once and no glance) from a reflection; the picture's scale is kept per picture (`a.scale`, used for `uAroundBox`/`uAroundScale`). `preview-hic.js` header glass: `reflection: { live: true, every: 0, fade: 0, scale: 0.25 }`, so the reflection is retaken with every header redraw (every canvas paint) by a GPU-side drawImage of the stage canvas. `report().headerAround` counts reflection pictures. Workflow greps the engine change.
+- Measured here (swiftshader, specular 30, 1.5s rAF scroll): before 0 reflection pictures during the scroll and 1 glance readback after it; after 4 during the scroll (= header pictures), 0 glance readbacks.
+- Test: with specular 30, a 1.5s scroll gives `headerAround >= 2` and no getImageData from engine.js (outside lens-glass.js); fails on the previous build. Full test passes in Chrome, Chromium, 1 core, and 1 core slowed 6x.
+
 # 2026-12-18 — Scroll-to-top drop stuck on one colour (preview only, branch claude/lucid-keller-1ce1mk)
 
 - User (approved fix and preview deploy: "응 둘다 고치고 배포까지 해"): with the canvas on, the scroll-to-top drop was a solid black disc from its first appearance (regression from the 12-17 deploy); and in production too, after the drop fades out at the top and shows again, its glass freezes on its last picture.

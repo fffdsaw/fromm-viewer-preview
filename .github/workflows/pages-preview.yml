@@ -63,6 +63,7 @@ jobs:
           grep -Fq "if (document.documentElement.classList.contains('preview-hic')) {" _site/vendor/liquid-glass-webgl/lens-glass.js
           grep -Fq "glass.view.visible=r.bottom>0" _site/js/web-webgl-glass.js
           grep -q 'radialSplit' _site/vendor/liquid-glass-webgl/engine.js
+          grep -Fq 'every = f.every ?? AROUND_EVERY' _site/vendor/liquid-glass-webgl/engine.js
           test -f _site/vendor/liquid-glass-webgl/LICENSE
           test -f _site/vendor/meapri/liquid-glass.js
           test ! -e _site/vendor/ybouane
