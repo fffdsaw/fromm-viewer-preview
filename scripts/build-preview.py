@@ -12,6 +12,8 @@ Only these differ from production (fffdsaw/fromm-viewer at SOURCE_SHA):
   drops reading how light the page under them is only once it stops while the canvas is on (lens-glass.js);
 - production's paused glass (the scroll-to-top drop faded out at the top) drawn again when it resumes
   (js/web-webgl-glass.js; a production bug, fixed here only);
+- with the canvas on, what lies under the header and the sidebar looked at between frames, 2ms at a time
+  (js/web-glass-light.js);
 - the WebGL glass engine copy whose frost shows the colour split and whose rim reflection can be retaken with
   every redraw, without a fade (vendor/liquid-glass-webgl/engine.js);
 - script and style versions tagged with this build, so a deploy never mixes with cached files.
@@ -133,6 +135,106 @@ edit("js/web-webgl-glass.js",
      ("resume(){face.suspended=false;glass.refresh?.();glass.view.dirty=true;},",
       "resume(){face.suspended=false;const r=el.getBoundingClientRect();glass.view.visible=r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth;glass.refresh?.();glass.view.dirty=true;},",
       "web-webgl-glass.js: a resumed glass is drawn again"))
+
+# What lies under the header and the sidebar (web-glass-light.js): at most every 120ms while the page scrolls, a grid
+# of up to 36 hit tests (elementsFromPoint, about 1ms each on a long list) in one frame. Production scrolls apart from
+# the main thread, so that frame does not show; with the canvas on, the list moves only when the main thread draws a
+# frame, and every such frame came late (Windows: one frame in twenty at 25ms). With the canvas on, the points are
+# looked at between frames, at most 2ms at a time, and the result applied once all are seen.
+edit("js/web-glass-light.js",
+     ("""function look(bar,r,tally){
+ let media=0;
+ for(let row=0;row<bar.rows;row++)for(let col=0;col<bar.cols;col++){
+  const x=r.left+(col+.5)*r.width/bar.cols,y=r.top+(row+.5)*r.height/bar.rows;
+  if(x<0||y<0||x>=innerWidth||y>=innerHeight)continue;
+  // Only what paints beneath the bar counts; overlays above it (e.g. the rail over the header) do not.
+  let beneath=false;
+  for(const el of document.elementsFromPoint(x,y)){
+   if(bar.el.contains(el)){beneath=true;continue;}
+   if(!beneath)continue;
+   // The other bar is glass too: look through it.
+   if(bars.some(other=>other!==bar&&other.el.contains(el)))continue;
+   if(el.closest(MEDIA)){media++;break;}
+   const lum=brightness(el);
+   if(lum!==null){tally.sum+=lum;tally.count++;break;}
+   if(el===root)break;
+  }
+ }
+ return media/(bar.cols*bar.rows);
+}""",
+      """// One point of one grid: 1 if a photo or video lies under it; a solid background's brightness goes into tally.
+function lookAt(bar,r,row,col,tally){
+ const x=r.left+(col+.5)*r.width/bar.cols,y=r.top+(row+.5)*r.height/bar.rows;
+ if(x<0||y<0||x>=innerWidth||y>=innerHeight)return 0;
+ // Only what paints beneath the bar counts; overlays above it (e.g. the rail over the header) do not.
+ let beneath=false;
+ for(const el of document.elementsFromPoint(x,y)){
+  if(bar.el.contains(el)){beneath=true;continue;}
+  if(!beneath)continue;
+  // The other bar is glass too: look through it.
+  if(bars.some(other=>other!==bar&&other.el.contains(el)))continue;
+  if(el.closest(MEDIA))return 1;
+  const lum=brightness(el);
+  if(lum!==null){tally.sum+=lum;tally.count++;return 0;}
+  if(el===root)break;
+ }
+ return 0;
+}
+function look(bar,r,tally){
+ let media=0;
+ for(let row=0;row<bar.rows;row++)for(let col=0;col<bar.cols;col++)media+=lookAt(bar,r,row,col,tally);
+ return media/(bar.cols*bar.rows);
+}
+// Fromm preview, canvas on (preview-hic.js): the list moves only when the main thread draws a frame, so the grid is
+// looked at between frames, at most 2ms at a time, and applied once every point is seen (a pass still running
+// takes the next change after it).
+let pass=0,passing=false;
+function sliced(theme){
+ if(passing){toneDirty=true;later();return;}
+ passing=true;
+ const run=++pass,tally={sum:0,count:0},jobs=[];
+ for(const bar of bars){
+  const box=bar.el.checkVisibility()?bar.el.getBoundingClientRect():null;
+  if(!box||!box.width||!box.height){for(const name of['data-backdrop','data-glass-scheme'])bar.el.removeAttribute(name);bar.share=null;continue;}
+  jobs.push({bar,box,media:0,i:0});
+ }
+ const step=()=>{
+  if(run!==pass){passing=false;return;}
+  const until=performance.now()+2;
+  for(const job of jobs){
+   const n=job.bar.cols*job.bar.rows;
+   for(;job.i<n;job.i++){
+    if(performance.now()>until){setTimeout(step,0);return;}
+    job.media+=lookAt(job.bar,job.box,Math.floor(job.i/job.bar.cols),job.i%job.bar.cols,tally);
+   }
+  }
+  passing=false;
+  for(const job of jobs){const share=job.media/(job.bar.cols*job.bar.rows),was=job.bar.share==='media';job.bar.share=(was?share>=LEAVE:share>=ENTER)?'media':'page';}
+  apply(tally,theme);
+ };
+ setTimeout(step,0);
+}""",
+      "web-glass-light.js: one grid point at a time"),
+     (""" const tally={sum:0,count:0};
+ for(const bar of bars){
+  const box=bar.el===header?r:bar.el.checkVisibility()?bar.el.getBoundingClientRect():null;""",
+      """ if(root.classList.contains('preview-hic')){sliced(theme);return;}
+ const tally={sum:0,count:0};
+ for(const bar of bars){
+  const box=bar.el===header?r:bar.el.checkVisibility()?bar.el.getBoundingClientRect():null;""",
+      "web-glass-light.js: canvas on, look between frames"),
+     (""" const mean=tally.count?tally.sum/tally.count:null,fallback=scheme||(theme==='classic'?'dark':'light');""",
+      """ apply(tally,theme);
+}
+function apply(tally,theme){
+ const mean=tally.count?tally.sum/tally.count:null,fallback=scheme||(theme==='classic'?'dark':'light');""",
+      "web-glass-light.js: the result applied by both"),
+     ("""function clear(){
+ scheme=null;""",
+      """function clear(){
+ pass++;
+ scheme=null;""",
+      "web-glass-light.js: a pass still running is dropped when the bars clear"))
 
 # Every script and style URL carries this build's version (production tags change only when a file does).
 tagged = 0

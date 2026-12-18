@@ -18,7 +18,7 @@
  *
  * Turn off: localStorage.setItem('fromm.previewHic','off') and reload; on again: removeItem.
  * Numbers while scrolling: FrommPreviewHic.report() in the console (frame gaps, pixel reads back from the
- * graphics card, and what the slow frames spent their time on).
+ * graphics card, what the slow frames spent their time on, and a log of each frame over 20ms: report().slow).
  */
 import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-20261215';
 // Production's check: WebGL glass only on a graphics card (software WebGL takes 100ms+ a frame), or when
@@ -62,7 +62,9 @@ function look() {
   };
 }
 
-const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], scrolling: false, plain: 0, reads: [], long: [] };
+const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], work: [], slow: [], scrolling: false, plain: 0, reads: [], long: [] };
+// Running counts for the stutter log (report().slow): what happened between one frame and the next.
+const count = { paints: 0, drawMs: 0, header: 0, around: 0, copies: 0, reads: 0, readMs: 0, hits: 0, hitMs: 0, loads: 0 };
 
 // Reading pixels back from the graphics card (getImageData) waits until it has drawn everything before: on
 // Windows, with the canvas on, a stutter (a drop's lightness, lens-glass.js). Timed for report().
@@ -70,9 +72,23 @@ const readBack = CanvasRenderingContext2D.prototype.getImageData;
 CanvasRenderingContext2D.prototype.getImageData = function (...args) {
   const t0 = performance.now();
   try { return readBack.apply(this, args); } finally {
-    stats.reads.push(performance.now() - t0);
+    const ms = performance.now() - t0;
+    stats.reads.push(ms);
+    count.reads++; count.readMs += ms;
     if (stats.reads.length > 4000) stats.reads.splice(0, stats.reads.length - 4000);
   }
+};
+// Hit tests (elementsFromPoint: what lies under the header and the sidebar, production's web-glass-light.js) and
+// copies of the canvas (the header glass, its rim, the drops), counted for the stutter log.
+const hitTest = Document.prototype.elementsFromPoint;
+Document.prototype.elementsFromPoint = function (...args) {
+  const t0 = performance.now();
+  try { return hitTest.apply(this, args); } finally { count.hits++; count.hitMs += performance.now() - t0; }
+};
+const drawPicture = CanvasRenderingContext2D.prototype.drawImage;
+CanvasRenderingContext2D.prototype.drawImage = function (src, ...rest) {
+  if (stage && src === stage.canvas) count.copies++;
+  return drawPicture.call(this, src, ...rest);
 };
 // Frames over 50ms and what they spent it on (the browser's long-animation-frame entries): drawing ('render'),
 // and each script as function@file and milliseconds. File names only.
@@ -195,7 +211,7 @@ function mountHeaderGlass(host, source) {
         reflection: {
           height: h, live: true, every: 0, fade: 0, scale: 0.25,
           paint: (around, reach) => {
-            stats.around++;
+            stats.around++; count.around++;
             const r = host.getBoundingClientRect();
             around.fillStyle = rgbCss(surface);
             around.fillRect(-reach, -reach, w + 2 * padX + 2 * reach, h + padTop + padBottom + 2 * reach);
@@ -212,7 +228,7 @@ function mountHeaderGlass(host, source) {
             back.fillRect(-padX, -padTop, w + 2 * padX, h + padTop + padBottom);
             const r = host.getBoundingClientRect();
             copy(back, r.left - padX, r.top - padTop, w + 2 * padX, h + padTop + padBottom, -padX, -padTop);
-            stats.pictures++; stats.pictureMs = (stats.pictureMs || 0) + performance.now() - t0;
+            stats.pictures++; stats.pictureMs = (stats.pictureMs || 0) + performance.now() - t0; count.header++;
             return true;
           },
           refract: 44 * Math.max(0, o.refraction), magnify: 0, dispersion: o.dispersion,
@@ -272,16 +288,40 @@ for (const name of ['scrollIntoView', 'scrollIntoViewIfNeeded']) {
   };
 }
 
+// A message posted from a frame's callback arrives once the frame's drawing on the main thread is done.
+const drawn = new MessageChannel();
+let drawnAt = 0;
+drawn.port1.onmessage = () => { drawnAt = performance.now(); };
 function frames() {
-  // Frame gaps while the page scrolls (until 300ms after the last scroll event).
+  // Frame gaps while the page scrolls (until 300ms after the last scroll event). A gap over 20ms goes into the
+  // stutter log with how long the frame before it kept the main thread ('drawing': from its start until its
+  // drawing was done), the time after that until this frame ('between': other work, or waiting on the graphics
+  // card), and what happened in between (canvas redraws, header pictures, rim pictures, canvas copies, pixel reads,
+  // hit tests, photos loaded).
   if (stats.scrolling) return;
   stats.scrolling = true;
-  let last = 0;
+  let last = 0, before = { ...count }, tickAt = performance.now();
   const tick = (now) => {
-    if (last) stats.gaps.push(now - last);
+    if (last) {
+      // No message yet, or one after this frame began: the last frame's work ran into this one.
+      const gap = now - last, busy = drawnAt > last ? Math.min(gap, drawnAt - last) : gap;
+      stats.gaps.push(gap);
+      stats.work.push(busy);
+      if (gap > 20) {
+        const d = {};
+        for (const k in count) d[k] = Math.round((count[k] - before[k]) * 10) / 10;
+        stats.slow.push({ ms: Math.round(gap), drawing: Math.round(busy), between: Math.round(gap - busy), ...d });
+        if (stats.slow.length > 300) stats.slow.shift();
+      }
+    }
+    before = { ...count };
     last = now;
+    drawn.port2.postMessage(0);
     if (stats.gaps.length > 2000) stats.gaps.splice(0, stats.gaps.length - 2000);
-    if (stage && performance.now() - stage.scrolledAt < 300) requestAnimationFrame(tick); else stats.scrolling = false;
+    if (stats.work.length > 2000) stats.work.splice(0, stats.work.length - 2000);
+    // On while the page scrolled since the last frame (however slow the frames) or in the last 300ms.
+    const at = performance.now();
+    if (stage && (stage.scrolledAt >= tickAt || at - stage.scrolledAt < 300)) { tickAt = at; requestAnimationFrame(tick); } else stats.scrolling = false;
   };
   requestAnimationFrame(tick);
 }
@@ -421,6 +461,7 @@ function activate() {
   };
   const settled = (e) => {
     if (!(e.target instanceof Element)) return;
+    if (e.type === 'load') count.loads++;
     shown.add(e.target);
     if (!late) late = requestAnimationFrame(() => { late = requestAnimationFrame(() => { late = 0; tell(false); }); });
   };
@@ -437,7 +478,8 @@ function activate() {
     const t0 = performance.now();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawElementImage(scroller, 0, 0, canvas.width, canvas.height);
-    stats.paints++; stats.drawMs += performance.now() - t0;
+    const ms = performance.now() - t0;
+    stats.paints++; stats.drawMs += ms; count.paints++; count.drawMs += ms;
     s.card?.redraw();
     if (scroller.scrollTop !== paintedTop) { paintedTop = scroller.scrollTop; movedAt = t0; }
     if (t0 - movedAt < 2000) shown.add(scroller);
@@ -495,10 +537,11 @@ window.FrommPreviewHic = {
       supported, active: !!stage, tab: typeof state === 'undefined' ? '' : state.filter, plainPictures: stats.plain,
       paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0,
       headerPictures: stats.pictures, headerPictureMsAvg: stats.pictures ? +((stats.pictureMs || 0) / stats.pictures).toFixed(2) : 0, headerAround: stats.around,
-      frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over50ms: g.filter((x) => x > 50).length,
+      frames: g.length, frameP50: pct(g, 0.5), frameP95: pct(g, 0.95), frameMax: pct(g, 1), over20ms: g.filter((x) => x > 20).length, over50ms: g.filter((x) => x > 50).length,
+      drawingP50: pct(stats.work, 0.5), drawingP95: pct(stats.work, 0.95), slow: [...stats.slow].sort((a, b) => b.ms - a.ms).slice(0, 8),
       readbacks: r.length, readMsP50: pct(r, 0.5), readMsP95: pct(r, 0.95), readMsMax: pct(r, 1),
       longFrames: stats.long.length, longest: [...stats.long].sort((a, b) => b.ms - a.ms).slice(0, 5),
     };
   },
-  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.reads.length = 0; stats.long.length = 0; },
+  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.work.length = 0; stats.slow.length = 0; stats.reads.length = 0; stats.long.length = 0; },
 };

@@ -341,6 +341,35 @@ const dropTrip = async (page, canvas) => {
       return {around: r.headerAround, pictures: r.headerPictures, compared};
     });
     assert.ok(rim.around >= 2 && rim.compared === 0, `header rim follows the scroll, nothing read back: ${JSON.stringify(rim)}`);
+    // What lies under the header (production's web-glass-light.js: a grid of hit tests at most every 120ms while the
+    // page scrolls) is looked at between frames, 2ms at a time: inside a frame the whole grid made it late (with the
+    // canvas the list moves only when the main thread draws). The header still learns what is under it.
+    const under = await page.evaluate(async () => {
+      const D = Document.prototype, hit = D.elementsFromPoint;
+      const calls = {all: 0, inFrame: 0};
+      D.elementsFromPoint = function (...args) {
+        const limit = Error.stackTraceLimit; Error.stackTraceLimit = 80; const s = new Error().stack; Error.stackTraceLimit = limit;
+        if (/web-glass-light\.js/.test(s)) { calls.all++; if (/at backdrop \(/.test(s)) calls.inFrame++; }
+        return hit.apply(this, args);
+      };
+      const end = performance.now() + 1500;
+      await new Promise((resolve) => { const step = () => { if (performance.now() > end) return resolve(); scrollBy(0, 40); requestAnimationFrame(step); }; requestAnimationFrame(step); });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      D.elementsFromPoint = hit;
+      return {...calls, backdrop: document.querySelector('.viewer-header').dataset.backdrop || null};
+    });
+    assert.ok(under.all > 0 && under.inFrame === 0 && under.backdrop === 'media', `what lies under the header, looked at between frames: ${JSON.stringify(under)}`);
+    // The stutter log: a frame that keeps the main thread 80ms while the page scrolls shows in report().slow with
+    // its drawing time.
+    const stutter = await page.evaluate(async () => {
+      FrommPreviewHic.reset();
+      // Ten frames (a slow runner draws a few a second), the third one held 80ms, then two more to log the last.
+      let n = 0;
+      await new Promise((resolve) => { const step = () => { if (++n > 12) return resolve(); if (n <= 10) scrollBy(0, 40); if (n === 3) { const t = performance.now(); while (performance.now() - t < 80); } requestAnimationFrame(step); }; requestAnimationFrame(step); });
+      return FrommPreviewHic.report();
+    });
+    assert.ok(typeof stutter.over20ms === 'number' && typeof stutter.drawingP50 === 'number' && stutter.slow.some(e => e.ms >= 75 && e.drawing >= 70 && typeof e.hits === 'number' && typeof e.copies === 'number'),
+      `stutter log in report(): ${JSON.stringify({over20ms: stutter.over20ms, drawingP50: stutter.drawingP50, slow: stutter.slow})}`);
     // Settings > 색수차 splits the header's colours through its frost (the photos' edges under the rim fringe):
     // red and blue move far more than between two pictures at 0.
     const fringe = async () => {
