@@ -152,7 +152,7 @@ const dropGlass = async (page) => {
   return last;
 };
 // The scroll-to-top drop's pixel reads (how light the page under it is) while the page scrolls down for 1.5s (a step
-// every frame) and until it has read once after: whether each ran inside a drawing frame (engine.js on the stack: the frame
+// every frame, at least 6 steps: a slow runner once drew its first frame after the 1.5s) and until it has read once after: whether each ran inside a drawing frame (engine.js on the stack: the frame
 // waits for it) or from a timer afterwards, and how long after the drop last retook its picture of the canvas.
 // (Not how many: a slow runner draws a frame every few hundred ms, and the page rests between them.) Run before the
 // drop has hidden once (dropTrip() covers it hiding and showing again).
@@ -189,7 +189,7 @@ const dropReads = (page) => page.evaluate(async () => {
   const end = performance.now() + 1500, y0 = scrollY;
   let steps = 0;
   await new Promise((resolve) => {
-    const step = () => { if (performance.now() > end) return resolve(); scrollBy(0, 40); steps++; requestAnimationFrame(step); };
+    const step = () => { if (performance.now() > end && steps >= 6) return resolve(); scrollBy(0, 40); steps++; requestAnimationFrame(step); };
     requestAnimationFrame(step);
   });
   const stopped = performance.now(), moved = Math.round(scrollY - y0);
@@ -211,8 +211,8 @@ const dropReads = (page) => page.evaluate(async () => {
     afterStop: reads.filter(r => r.at >= stopped).length, sinceTake, dropShown: drop.width > 0 && drop.bottom > 0, glass: !!btn.querySelector('[data-glass-ready]'),
     tones: tones.length, tonesWhileScrolling: tones.filter(e => e.at < stopped).length, toneByteDiff: tones.length ? worst : null,
     lastLight: last?.light == null ? null : +last.light.toFixed(3), under: btn.dataset.webglUnder || null, want,
-    report: hic ? (({toneReader, toneReads, toneResults, toneSkipped, toneWaited, toneIssueMsP95, toneFetchMsP95, toneLagMsP50, toneLagFramesP50, toneLagFramesMax}) =>
-      ({toneReader, toneReads, toneResults, toneSkipped, toneWaited, toneIssueMsP95, toneFetchMsP95, toneLagMsP50, toneLagFramesP50, toneLagFramesMax}))(FrommPreviewHic.report()) : null};
+    report: hic ? (({toneReader, toneReads, toneResults, toneSkipped, toneWaited, toneIssueMsP95, toneFetchMsP95, toneFetchMsMax, toneLagMsP50, toneLagFramesP50, toneLagFramesMax}) =>
+      ({toneReader, toneReads, toneResults, toneSkipped, toneWaited, toneIssueMsP95, toneFetchMsP95, toneFetchMsMax, toneLagMsP50, toneLagFramesP50, toneLagFramesMax}))(FrommPreviewHic.report()) : null};
 });
 // The scroll-to-top arrow over black and white stripes (synthetic) laid over the list, so the canvas draws them, while the
 // page scrolls a step every frame: for each frame, which side the page under the drop's middle half calls for (the

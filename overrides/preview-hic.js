@@ -379,7 +379,7 @@ function frames() {
  * frame or two after the picture. The bytes are premultiplied (the canvas's own; lens-glass.js computes alike).
  * Without WebGL2, or once its context is lost, read() answers false and lens-glass.js reads once the page stops, as
  * before. Counted in report() (tone*) and in the stutter log (tones, toneMs). */
-const tone = { gl: null, failed: false, tex: null, attached: false, pending: [], spare: [], queued: new Map(), frames: 0, polling: 0 };
+const tone = { gl: null, failed: false, tex: null, attached: false, pending: [], spare: [], queued: new Map(), frames: 0, polling: 0, bytes: new Uint8Array(0) };
 const TONE_PENDING = 4;
 function toneContext() {
   if (tone.gl || tone.failed) return tone.gl;
@@ -433,10 +433,14 @@ function tonePoll() {
   for (const p of ready) {
     gl.deleteSync(p.sync);
     if (newest.get(p.key) !== p) { tone.spare.push(p.buf); stats.tone.skipped++; continue; }
-    const t0 = performance.now(), data = new Uint8Array(p.w * p.h * 4);
+    // One array, reused (nothing allocated here, so no garbage collection in between).
+    const n = p.w * p.h * 4;
+    if (tone.bytes.length < n) tone.bytes = new Uint8Array(n);
+    const t0 = performance.now();
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, p.buf);
-    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, data);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, tone.bytes, 0, n);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const data = tone.bytes.subarray(0, n);
     tone.spare.push(p.buf);
     const now = performance.now();
     stats.tone.results++; keep(stats.tone.fetchMs, now - t0); keep(stats.tone.lagMs, now - p.at); keep(stats.tone.lagFrames, tone.frames - p.frame);
@@ -452,7 +456,8 @@ function tonePoll() {
 }
 window.FrommPreviewTone = {
   /** Reads the rectangle (x, y, w, h: canvas pixels) of `source` and calls done(bytes: premultiplied RGBA, rows top
-   * first) a frame or two later; a newer read for the same `key` replaces one not yet started. False without WebGL2. */
+   * first; valid only during the call) a frame or two later; a newer read for the same `key` replaces one not yet
+   * started. False without WebGL2. */
   read(source, x, y, w, h, done, key) {
     if (!toneContext()) return false;
     const sw = source.width, sh = source.height;
@@ -696,7 +701,7 @@ window.FrommPreviewHic = {
       // waited for a free buffer; main-thread time to start one and to take its bytes; how long after it started
       // (and how many frames) the arrow got its colour.
       toneReader: window.FrommPreviewTone.reader, toneReads: t.reads, toneResults: t.results, toneSkipped: t.skipped, toneWaited: t.waited,
-      toneIssueMsP50: pct(t.issueMs, 0.5), toneIssueMsP95: pct(t.issueMs, 0.95), toneFetchMsP50: pct(t.fetchMs, 0.5), toneFetchMsP95: pct(t.fetchMs, 0.95),
+      toneIssueMsP50: pct(t.issueMs, 0.5), toneIssueMsP95: pct(t.issueMs, 0.95), toneFetchMsP50: pct(t.fetchMs, 0.5), toneFetchMsP95: pct(t.fetchMs, 0.95), toneFetchMsMax: pct(t.fetchMs, 1),
       toneLagMsP50: pct(t.lagMs, 0.5), toneLagMsP95: pct(t.lagMs, 0.95), toneLagFramesP50: pct(t.lagFrames, 0.5), toneLagFramesMax: pct(t.lagFrames, 1),
     };
   },
