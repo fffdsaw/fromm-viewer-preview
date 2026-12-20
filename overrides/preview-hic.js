@@ -67,7 +67,7 @@ function look() {
 }
 
 const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], work: [], parts: { code: [], layout: [], paint: [] }, slow: [], scrolling: false, plain: 0, reads: [], long: [],
-  tone: { reads: 0, results: 0, skipped: 0, waited: 0, issueMs: [], fetchMs: [], lagMs: [], lagFrames: [] } };
+  tone: { reads: 0, results: 0, skipped: 0, waited: 0, issueMs: [], postMs: [], fetchMs: [], lagMs: [], lagFrames: [] } };
 // Running counts for the stutter log (report().slow): what happened between one frame and the next.
 const count = { paints: 0, drawMs: 0, header: 0, around: 0, copies: 0, reads: 0, readMs: 0, hits: 0, hitMs: 0, loads: 0, tones: 0, toneMs: 0 };
 
@@ -370,113 +370,100 @@ function frames() {
 }
 
 /* How light the page under a drop is (the scroll-to-top button, the chat's latest-message arrow: their arrow turns
- * white over a dark page; lens-glass.js, edited by the build) while the canvas is on, read without waiting for the
- * graphics card. The drop's picture holds the list's canvas, and getImageData waits until the card has drawn it
- * (Windows: up to ~30ms a read), so the build had it read only once the page stopped: the arrow kept its colour
- * while the page scrolled. Here the picture goes to a texture of a small WebGL2 context of its own, the drop's middle
- * is read into a buffer on the card (readPixels into a pixel-pack buffer) and a fence is set; a later frame takes the
- * bytes once the card has passed the fence (getBufferSubData then copies bytes already there). The colour follows a
- * frame or two after the picture. The bytes are premultiplied (the canvas's own; lens-glass.js computes alike).
- * Without WebGL2, or once its context is lost, read() answers false and lens-glass.js reads once the page stops, as
- * before. Counted in report() (tone*) and in the stutter log (tones, toneMs). */
-const tone = { gl: null, failed: false, tex: null, attached: false, pending: [], spare: [], queued: new Map(), frames: 0, polling: 0, bytes: new Uint8Array(0) };
-const TONE_PENDING = 4;
-function toneContext() {
-  if (tone.gl || tone.failed) return tone.gl;
+ * white over a dark page; lens-glass.js, edited by the build) while the canvas is on, read without the page waiting
+ * for the graphics card. The drop's picture holds the list's canvas, and getImageData waits until the card has drawn
+ * it (Windows: up to ~30ms a read), so the build had it read only once the page stopped: the arrow kept its colour
+ * while the page scrolled. Here the drop's middle is taken as a snapshot (createImageBitmap: the browser copies it on
+ * the card, the page goes on) and handed to a worker, which reads its pixels (there the wait is the worker's alone)
+ * and sends the bytes back: getImageData's bytes, a frame or two after the picture.
+ * (A first version read through a WebGL2 buffer and a fence on the page itself: Chrome 158 then took the bytes
+ * without waiting, Chrome 159 waited for the graphics process, up to ~400ms on a busy software runner.)
+ * Without a worker or createImageBitmap, or once the worker fails, read() answers false and lens-glass.js reads once
+ * the page stops, as before. Counted in report() (tone*) and in the stutter log (tones, toneMs). */
+const TONE_WORKER = `
+let canvas = null, ctx = null;
+onmessage = (e) => {
+  const { id, bitmap } = e.data;
+  const w = bitmap.width, h = bitmap.height;
+  if (!canvas || canvas.width < w || canvas.height < h) {
+    canvas = new OffscreenCanvas(Math.max(w, canvas ? canvas.width : 1), Math.max(h, canvas ? canvas.height : 1));
+    ctx = canvas.getContext('2d', { willReadFrequently: true });
+  }
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const bytes = ctx.getImageData(0, 0, w, h).data;
+  postMessage({ id, bytes }, [bytes.buffer]);
+};`;
+const TONE_IN_FLIGHT = 2;
+const tone = { worker: null, failed: false, next: 1, flying: new Map(), busy: new Map(), queued: new Map(), shown: new Map(), frames: 0, ticking: 0 };
+const toneTick = () => { tone.ticking = 0; tone.frames++; if (tone.flying.size) tone.ticking = requestAnimationFrame(toneTick); };
+function toneOff() {
+  tone.failed = true;
+  tone.worker?.terminate(); tone.worker = null;
+  tone.flying.clear(); tone.busy.clear(); tone.queued.clear();
+}
+function toneWorker() {
+  if (tone.worker || tone.failed) return tone.worker;
   try {
-    const c = document.createElement('canvas');
-    c.width = c.height = 1;
-    const gl = c.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
-    if (!gl) { tone.failed = true; return null; }
-    c.addEventListener('webglcontextlost', () => { tone.failed = true; tone.gl = null; tone.pending.length = 0; tone.spare.length = 0; tone.queued.clear(); });
-    tone.tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tone.tex);
-    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-    // Rows top first (as getImageData), the canvas's premultiplied bytes as they are, no colour conversion.
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, gl.createFramebuffer());
-    tone.gl = gl;
+    if (typeof Worker !== 'function' || typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') { tone.failed = true; return null; }
+    const url = URL.createObjectURL(new Blob([TONE_WORKER], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    URL.revokeObjectURL(url);
+    worker.onmessage = (e) => toneDone(e.data.id, e.data.bytes);
+    worker.onerror = worker.onmessageerror = () => toneOff();
+    tone.worker = worker;
   } catch { tone.failed = true; }
-  return tone.gl;
+  return tone.worker;
 }
 function toneIssue(source, x, y, w, h, done, key) {
-  const gl = tone.gl, t0 = performance.now();
-  gl.bindTexture(gl.TEXTURE_2D, tone.tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-  if (!tone.attached) { gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tone.tex, 0); tone.attached = true; }
-  const buf = tone.spare.pop() || gl.createBuffer();
-  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
-  gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h * 4, gl.STREAM_READ);
-  gl.readPixels(x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-  gl.flush();
-  tone.pending.push({ buf, sync, w, h, done, key, at: t0, frame: tone.frames });
+  const id = tone.next++, t0 = performance.now();
+  tone.flying.set(id, { key, done, at: t0, frame: tone.frames });
+  tone.busy.set(key, (tone.busy.get(key) || 0) + 1);
+  if (!tone.ticking) tone.ticking = requestAnimationFrame(toneTick);
+  stats.tone.reads++;
+  // The snapshot is of the canvas as it is now; the copy itself happens on the card.
+  createImageBitmap(source, x, y, w, h, { colorSpaceConversion: 'none' }).then((bitmap) => {
+    const t1 = performance.now();
+    if (!tone.worker || !tone.flying.has(id)) { bitmap.close(); return; }
+    tone.worker.postMessage({ id, bitmap }, [bitmap]);
+    const ms = performance.now() - t1;
+    count.toneMs += ms; keep(stats.tone.postMs, ms);
+  }, () => toneDone(id, null)); // a picture that cannot be read (cross-origin): the arrow stays as it is, as production leaves it
   const ms = performance.now() - t0;
-  stats.tone.reads++; keep(stats.tone.issueMs, ms);
-  count.tones++; count.toneMs += ms;
-  if (!tone.polling) tone.polling = requestAnimationFrame(tonePoll);
+  count.tones++; count.toneMs += ms; keep(stats.tone.issueMs, ms);
 }
-// Each frame: the reads whose fence the card has passed (in order: it works through them in turn), the newest of each
-// drop delivered (an older one finished in the same frame is skipped), then reads that waited for a free buffer.
-function tonePoll() {
-  tone.polling = 0;
-  const gl = tone.gl;
-  if (!gl) return;
-  tone.frames++;
-  const ready = [];
-  while (tone.pending.length && gl.getSyncParameter(tone.pending[0].sync, gl.SYNC_STATUS) === gl.SIGNALED) ready.push(tone.pending.shift());
-  const newest = new Map();
-  for (const p of ready) newest.set(p.key, p);
-  for (const p of ready) {
-    gl.deleteSync(p.sync);
-    if (newest.get(p.key) !== p) { tone.spare.push(p.buf); stats.tone.skipped++; continue; }
-    // One array, reused (nothing allocated here, so no garbage collection in between).
-    const n = p.w * p.h * 4;
-    if (tone.bytes.length < n) tone.bytes = new Uint8Array(n);
-    const t0 = performance.now();
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, p.buf);
-    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, tone.bytes, 0, n);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    const data = tone.bytes.subarray(0, n);
-    tone.spare.push(p.buf);
-    const now = performance.now();
-    stats.tone.results++; keep(stats.tone.fetchMs, now - t0); keep(stats.tone.lagMs, now - p.at); keep(stats.tone.lagFrames, tone.frames - p.frame);
-    count.toneMs += now - t0;
-    try { p.done(data); } catch { /* the drop's own code: its error stays its own */ }
-  }
-  for (const [key, args] of tone.queued) {
-    if (tone.pending.length >= TONE_PENDING) break;
-    tone.queued.delete(key);
-    try { toneIssue(...args); } catch { /* the picture changed size or could not be read: the next retake asks again */ }
-  }
-  if (tone.pending.length || tone.queued.size) tone.polling = requestAnimationFrame(tonePoll);
+// The worker answers in order; the newest of each drop is delivered, and a read that waited for its turn starts.
+function toneDone(id, bytes) {
+  const p = tone.flying.get(id);
+  if (!p) return;
+  tone.flying.delete(id);
+  tone.busy.set(p.key, tone.busy.get(p.key) - 1);
+  const t0 = performance.now();
+  if (bytes && id > (tone.shown.get(p.key) || 0)) {
+    tone.shown.set(p.key, id);
+    stats.tone.results++; keep(stats.tone.lagMs, t0 - p.at); keep(stats.tone.lagFrames, tone.frames - p.frame);
+    try { p.done(bytes); } catch { /* the drop's own code: its error stays its own */ }
+    const ms = performance.now() - t0;
+    count.toneMs += ms; keep(stats.tone.fetchMs, ms);
+  } else if (bytes) stats.tone.skipped++;
+  const waiting = tone.queued.get(p.key);
+  if (waiting && tone.busy.get(p.key) < TONE_IN_FLIGHT) { tone.queued.delete(p.key); toneIssue(...waiting); }
 }
 window.FrommPreviewTone = {
-  /** Reads the rectangle (x, y, w, h: canvas pixels) of `source` and calls done(bytes: premultiplied RGBA, rows top
-   * first; valid only during the call) a frame or two later; a newer read for the same `key` replaces one not yet
-   * started. False without WebGL2. */
+  /** Reads the rectangle (x, y, w, h: canvas pixels) of `source` and calls done(bytes: RGBA as getImageData gives
+   * them) a frame or two later; while two reads of the same `key` are under way, a newer one waits (the newest only).
+   * False without a worker. */
   read(source, x, y, w, h, done, key) {
-    if (!toneContext()) return false;
+    if (!toneWorker()) return false;
     const sw = source.width, sh = source.height;
     if (!sw || !sh) return true;
     x = Math.min(Math.max(0, Math.round(x)), sw - 1); y = Math.min(Math.max(0, Math.round(y)), sh - 1);
     w = Math.max(1, Math.min(Math.round(w), sw - x)); h = Math.max(1, Math.min(Math.round(h), sh - y));
-    if (tone.pending.length >= TONE_PENDING) {
-      tone.queued.set(key, [source, x, y, w, h, done, key]); stats.tone.waited++;
-      if (!tone.polling) tone.polling = requestAnimationFrame(tonePoll);
-      return true;
-    }
-    try { toneIssue(source, x, y, w, h, done, key); return true; } catch (e) {
-      // A picture that cannot be read (cross-origin): the arrow stays as it is, as production leaves it.
-      if (e?.name === 'SecurityError') return true;
-      tone.failed = true; tone.gl = null;
-      return false;
-    }
+    if ((tone.busy.get(key) || 0) >= TONE_IN_FLIGHT) { tone.queued.set(key, [source, x, y, w, h, done, key]); stats.tone.waited++; return true; }
+    try { toneIssue(source, x, y, w, h, done, key); return true; } catch { toneOff(); return false; }
   },
-  get reader() { return tone.gl ? 'webgl2' : tone.failed ? 'off' : 'unused'; },
+  get reader() { return tone.worker ? 'worker' : tone.failed ? 'off' : 'unused'; },
 };
 
 const PICTURES = 'img:not([crossorigin]),video:not([crossorigin])';
@@ -698,13 +685,13 @@ window.FrommPreviewHic = {
       readbacks: r.length, readMsP50: pct(r, 0.5), readMsP95: pct(r, 0.95), readMsMax: pct(r, 1),
       longFrames: stats.long.length, longest: [...stats.long].sort((a, b) => b.ms - a.ms).slice(0, 5),
       // The drops' lightness while the canvas is on: reads started and delivered, older ones skipped, reads that
-      // waited for a free buffer; main-thread time to start one and to take its bytes; how long after it started
-      // (and how many frames) the arrow got its colour.
+      // waited for their turn; main-thread time to start one (the snapshot), to hand it to the worker and to take its
+      // bytes (with the drop's own sum); how long after it started (and how many frames) the arrow got its colour.
       toneReader: window.FrommPreviewTone.reader, toneReads: t.reads, toneResults: t.results, toneSkipped: t.skipped, toneWaited: t.waited,
-      toneIssueMsP50: pct(t.issueMs, 0.5), toneIssueMsP95: pct(t.issueMs, 0.95), toneFetchMsP50: pct(t.fetchMs, 0.5), toneFetchMsP95: pct(t.fetchMs, 0.95), toneFetchMsMax: pct(t.fetchMs, 1),
+      toneIssueMsP50: pct(t.issueMs, 0.5), toneIssueMsP95: pct(t.issueMs, 0.95), tonePostMsP95: pct(t.postMs, 0.95), toneFetchMsP50: pct(t.fetchMs, 0.5), toneFetchMsP95: pct(t.fetchMs, 0.95), toneFetchMsMax: pct(t.fetchMs, 1),
       toneLagMsP50: pct(t.lagMs, 0.5), toneLagMsP95: pct(t.lagMs, 0.95), toneLagFramesP50: pct(t.lagFrames, 0.5), toneLagFramesMax: pct(t.lagFrames, 1),
     };
   },
   reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.work.length = 0; for (const k in stats.parts) stats.parts[k].length = 0; stats.slow.length = 0; stats.reads.length = 0; stats.long.length = 0;
-    const t = stats.tone; t.reads = t.results = t.skipped = t.waited = 0; for (const k of ['issueMs', 'fetchMs', 'lagMs', 'lagFrames']) t[k].length = 0; },
+    const t = stats.tone; t.reads = t.results = t.skipped = t.waited = 0; for (const k of ['issueMs', 'postMs', 'fetchMs', 'lagMs', 'lagFrames']) t[k].length = 0; },
 };

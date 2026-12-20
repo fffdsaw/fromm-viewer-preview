@@ -9,8 +9,8 @@ Only these differ from production (fffdsaw/fromm-viewer at SOURCE_SHA):
 - every tab through HTML-in-Canvas (preview-hic.js), with the header glass drawn from that canvas, the page's
   IntersectionObservers measuring list items against the canvas's box (preview-observe.js), production's
   glass retaking its picture after the canvas draws a loaded photo (lens-glass.js, card-glass.js), and the
-  drops reading how light the page under them without waiting for the graphics card while the canvas is on
-  (lens-glass.js, through preview-hic.js);
+  drops reading how light the page under them without the page waiting for the graphics card while the canvas
+  is on (lens-glass.js, through preview-hic.js: a snapshot read by a worker);
 - production's paused glass (the scroll-to-top drop faded out at the top) drawn again when it resumes
   (js/web-webgl-glass.js; a production bug, fixed here only);
 - with the canvas on, what lies under the header and the sidebar looked at between frames, 2ms at a time
@@ -116,17 +116,17 @@ for glass_file in ("lens-glass.js", "card-glass.js"):
 # A drop (scroll-to-top, the chat's latest-message arrow) reads how light the page under it is (getImageData) at
 # most every 160ms while the page scrolls. With the canvas on, that picture holds the list's canvas, and the read
 # waits for the graphics card to finish drawing the list: on Windows (Direct3D 11, a separate card) up to ~30ms a
-# read, a stutter every few frames. With the canvas on, every retake's picture is read without waiting instead
-# (FrommPreviewTone, preview-hic.js: the bytes come a frame or two later, premultiplied, so toneData() weighs them
-# as toneOf() does the unpremultiplied ones); without WebGL2 it reads once the page has stopped (180ms after the
-# last retake), as before.
+# read, a stutter every few frames. With the canvas on, every retake's picture is read without the page waiting
+# instead (FrommPreviewTone, preview-hic.js: a snapshot read by a worker; the same bytes a frame or two later, which
+# toneData() weighs as toneOf() does); without a worker it reads once the page has stopped (180ms after the last
+# retake), as before.
 edit("vendor/liquid-glass-webgl/lens-glass.js",
      ("  const toneSoon = (...args) => {\n    tones.args = args;\n",
-      "  // Preview: the same lightness from the picture's premultiplied bytes (FrommPreviewTone, preview-hic.js).\n"
+      "  // Preview: the same lightness from bytes read without waiting (FrommPreviewTone, preview-hic.js).\n"
       "  const toneData = (d) => {\n"
       "    const carrier = also || host, under = 0.2126 * surface[0] + 0.7152 * surface[1] + 0.0722 * surface[2];\n"
       "    let sum = 0, n = 0;\n"
-      "    for (let i = 0; i < d.length; i += 16) { sum += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255 + (1 - d[i + 3] / 255) * under; n++; }\n"
+      "    for (let i = 0; i < d.length; i += 16) { const a = d[i + 3] / 255; sum += a * (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255 + (1 - a) * under; n++; }\n"
       "    const light = n ? sum / n : under, was = carrier.dataset.webglUnder;\n"
       "    const now = light < 0.42 ? 'dark' : light > 0.55 ? 'light' : was || 'light';\n"
       "    if (now !== was) carrier.dataset.webglUnder = now;\n"
