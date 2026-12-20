@@ -34,6 +34,8 @@ async function open(context, url) {
   await page.addInitScript(() => {
     const log = window.__dropLog = [];
     const P = CanvasRenderingContext2D.prototype, draw = P.drawImage, read = P.getImageData;
+    // A plain read for the test's own checks (not logged, not counted by preview-hic.js).
+    window.__plainRead = read;
     const stack = () => { const limit = Error.stackTraceLimit; Error.stackTraceLimit = 80; const s = new Error().stack; Error.stackTraceLimit = limit; return s; };
     P.drawImage = function (src, ...rest) {
       const ours = src instanceof HTMLCanvasElement && src.classList.contains('preview-hic-stage') && /lens-glass\.js/.test(stack());
@@ -154,10 +156,36 @@ const dropGlass = async (page) => {
 // waits for it) or from a timer afterwards, and how long after the drop last retook its picture of the canvas.
 // (Not how many: a slow runner draws a frame every few hundred ms, and the page rests between them.) Run before the
 // drop has hidden once (dropTrip() covers it hiding and showing again).
+// With the canvas on, the drop reads through FrommPreviewTone (preview-hic.js) without waiting for the graphics card:
+// each such read is checked against a plain read of the same rectangle at the same moment (its premultiplied bytes
+// against getImageData's), and when its bytes arrive is logged ('tone'); it waits until the last retake's bytes came.
 const dropReads = (page) => page.evaluate(async () => {
-  const log = window.__dropLog;
+  const log = window.__dropLog, hic = document.documentElement.classList.contains('preview-hic');
   log.length = 0;
   window.__dropLogOn = true;
+  const reader = window.FrommPreviewTone, real = reader?.read;
+  let worst = 0;
+  if (reader) reader.read = function (source, x, y, w, h, done, key) {
+    const issued = performance.now();
+    let plain = null;
+    try { plain = window.__plainRead.call(source.getContext('2d'), x, y, w, h).data; } catch { /* checked below */ }
+    return real.call(this, source, x, y, w, h, (d) => {
+      let diff = 255, opaque = false, light = null;
+      if (plain && plain.length === d.length) {
+        diff = 0; opaque = true; let sum = 0, n = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const a = plain[i + 3];
+          if (a !== 255) opaque = false;
+          diff = Math.max(diff, Math.abs(a - d[i + 3]), ...[0, 1, 2].map((k) => Math.abs(Math.round(plain[i + k] * a / 255) - d[i + k])));
+          if (!(i % 16)) { sum += (0.2126 * plain[i] + 0.7152 * plain[i + 1] + 0.0722 * plain[i + 2]) / 255; n++; }
+        }
+        light = n ? sum / n : null;
+      }
+      worst = Math.max(worst, diff);
+      log.push({type: 'tone', issued, at: performance.now(), opaque, light});
+      done(d);
+    }, key);
+  };
   const end = performance.now() + 1500, y0 = scrollY;
   let steps = 0;
   await new Promise((resolve) => {
@@ -166,13 +194,67 @@ const dropReads = (page) => page.evaluate(async () => {
   });
   const stopped = performance.now(), moved = Math.round(scrollY - y0);
   // Photos arriving under the drop keep it retaking for a while on a slow runner: wait for the read (at most 4s).
-  for (let i = 0; i < 40 && !log.some(e => e.type === 'read' && e.at >= stopped); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  const settled = () => {
+    if (!hic) return log.some(e => e.type === 'read' && e.at >= stopped);
+    const lastTake = log.filter(e => e.type === 'take').pop()?.at ?? -1;
+    return performance.now() - lastTake > 300 && log.some(e => e.type === 'tone' && e.issued >= lastTake);
+  };
+  for (let i = 0; i < 40 && !settled(); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   window.__dropLogOn = false;
-  const takes = log.filter(e => e.type === 'take').map(e => e.at), reads = log.filter(e => e.type === 'read');
+  if (reader) reader.read = real;
+  const takes = log.filter(e => e.type === 'take').map(e => e.at), reads = log.filter(e => e.type === 'read'), tones = log.filter(e => e.type === 'tone');
   const sinceTake = reads.map(r => { const t = takes.filter(x => x <= r.at).pop(); return t === undefined ? null : Math.round(r.at - t); });
-  const btn = document.querySelector('#scrollTopBtn'), drop = btn.getBoundingClientRect();
+  const btn = document.querySelector('#scrollTopBtn'), drop = btn.getBoundingClientRect(), last = tones[tones.length - 1];
+  // The arrow's side after the last bytes, by the lens's own rule (between 0.42 and 0.55 it keeps either side).
+  const want = !last?.opaque ? null : last.light < 0.42 ? 'dark' : last.light > 0.55 ? 'light' : null;
   return {steps, moved, takes: takes.length, reads: reads.length, inFrame: reads.filter(r => r.inFrame).length,
-    afterStop: reads.filter(r => r.at >= stopped).length, sinceTake, dropShown: drop.width > 0 && drop.bottom > 0, glass: !!btn.querySelector('[data-glass-ready]')};
+    afterStop: reads.filter(r => r.at >= stopped).length, sinceTake, dropShown: drop.width > 0 && drop.bottom > 0, glass: !!btn.querySelector('[data-glass-ready]'),
+    tones: tones.length, tonesWhileScrolling: tones.filter(e => e.at < stopped).length, toneByteDiff: tones.length ? worst : null,
+    lastLight: last?.light == null ? null : +last.light.toFixed(3), under: btn.dataset.webglUnder || null, want,
+    report: hic ? (({toneReader, toneReads, toneResults, toneSkipped, toneWaited, toneIssueMsP95, toneFetchMsP95, toneLagMsP50, toneLagFramesP50, toneLagFramesMax}) =>
+      ({toneReader, toneReads, toneResults, toneSkipped, toneWaited, toneIssueMsP95, toneFetchMsP95, toneLagMsP50, toneLagFramesP50, toneLagFramesMax}))(FrommPreviewHic.report()) : null};
+});
+// The scroll-to-top arrow over black and white stripes (synthetic) laid over the list, so the canvas draws them, while the
+// page scrolls a step every frame: for each frame, which side the page under the drop's middle half calls for (the
+// lens's rule) and the arrow's side, and for each stripe edge crossed, how many frames later the arrow turned. Before,
+// with the canvas on, it turned only once the page had stopped.
+const dropStripes = (page) => page.evaluate(async () => {
+  const btn = document.querySelector('#scrollTopBtn'), start = scrollY, tl = document.querySelector('#timeline'), position = tl.style.position;
+  if (getComputedStyle(tl).position === 'static') tl.style.position = 'relative';
+  const box = document.createElement('div');
+  box.style.cssText = `position:absolute;left:0;right:0;top:${300 - tl.getBoundingClientRect().top}px;z-index:3;pointer-events:none`;
+  for (let i = 0; i < 12; i++) { const s = document.createElement('div'); s.className = 'tone-stripe'; s.style.cssText = `height:160px;background:${i % 2 ? '#fff' : '#000'}`; box.append(s); }
+  tl.append(box);
+  const stripes = [...box.children], b0 = btn.getBoundingClientRect(), s0 = box.getBoundingClientRect();
+  const over = s0.left <= b0.left + b0.width / 4 && s0.right >= b0.right - b0.width / 4;
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  for (let i = 0; i < 12; i++) await frame();
+  const side = () => {
+    const b = btn.getBoundingClientRect(), y0 = b.top + b.height / 4, y1 = b.bottom - b.height / 4;
+    let white = 0;
+    stripes.forEach((s, i) => { if (!(i % 2)) return; const r = s.getBoundingClientRect(); white += Math.max(0, Math.min(y1, r.bottom) - Math.max(y0, r.top)); });
+    const light = white / (y1 - y0);
+    return light < 0.42 ? 'dark' : light > 0.55 ? 'light' : null;
+  };
+  let want = btn.dataset.webglUnder, pending = null, frames = 0, lags = [], open = [];
+  // Down until the drop has passed the stripes (about 1.6 stripes a second at a slow runner's frame rate: 24px a frame).
+  const stop = box.getBoundingClientRect().bottom + scrollY - btn.getBoundingClientRect().top + 40;
+  while (scrollY < stop && frames < 400) {
+    const y = scrollY;
+    scrollBy(0, 24);
+    if (scrollY === y) break;
+    await frame(); frames++;
+    const now = side(), under = btn.dataset.webglUnder;
+    if (now && now !== want) { want = now; if (pending) open.push(pending); pending = {frame: frames, want}; }
+    if (pending && under === pending.want) { lags.push(frames - pending.frame); pending = null; }
+  }
+  // After the last step: the frames until the arrow caught up with the last edge (if it had not yet).
+  for (let i = 0; i < 20 && pending && btn.dataset.webglUnder !== pending.want; i++) { await frame(); frames++; }
+  if (pending && btn.dataset.webglUnder === pending.want) { lags.push(frames - pending.frame); pending = null; }
+  box.remove();
+  tl.style.position = position;
+  scrollTo(0, start);
+  return {over, frames, lags, missed: open.length + (pending ? 1 : 0)};
 });
 // The loading shimmer's state on a card below the view that is still loading.
 const shimmerBelow = (page) => page.evaluate(() => {
@@ -284,12 +366,19 @@ const dropTrip = async (page, canvas) => {
     const after = await page.evaluate(() => ({y:scrollY, top:document.querySelector('.preview-hic-scroll').scrollTop, report:FrommPreviewHic.report()}));
     assert.ok(after.y > 600 && Math.abs(after.top - after.y) < 1, `page scrolled and the list followed: ${after.y} / ${after.top}`);
     assert.ok(after.report.paints >= 3 && after.report.headerPictures >= 3, `canvas and header redrawn: ${JSON.stringify(after.report)}`);
-    // With the canvas on, the drop's picture holds the list's canvas and reading it back waits for the graphics card
-    // to draw the list (Windows: up to ~30ms a read): never inside a frame, only once the drop has not retaken its
-    // picture for 180ms (the page stopped), and once after the scroll ends.
+    // With the canvas on, the drop's picture holds the list's canvas and reading it back with getImageData waits for the
+    // graphics card to draw the list (Windows: up to ~30ms a read). It is read without waiting instead (FrommPreviewTone):
+    // no getImageData at all, the bytes arrive while the page still scrolls, they are the picture's bytes (premultiplied,
+    // the same rectangle, rows the same way up), and the arrow ends on the side the last picture calls for.
     const readsOn = await dropReads(page);
-    assert.ok(readsOn.dropShown && readsOn.glass && readsOn.takes >= 2 && readsOn.inFrame === 0 && readsOn.afterStop >= 1 && readsOn.sinceTake.every(ms => ms === null || ms >= 170),
-      `drop reads only once the page stops: ${JSON.stringify(readsOn)}`);
+    assert.ok(readsOn.dropShown && readsOn.glass && readsOn.takes >= 2 && readsOn.reads === 0 && readsOn.tones >= 2 && readsOn.tonesWhileScrolling >= 1,
+      `drop reads without getImageData, while the page scrolls: ${JSON.stringify(readsOn)}`);
+    assert.ok(readsOn.toneByteDiff <= 2, `the bytes read are the drop's picture: ${JSON.stringify(readsOn)}`);
+    assert.ok(readsOn.want === null || readsOn.under === readsOn.want, `the arrow ends on the side the page calls for: ${JSON.stringify(readsOn)}`);
+    assert.ok(readsOn.report.toneReader === 'webgl2' && readsOn.report.toneResults >= 2 && readsOn.report.toneLagFramesMax <= 3, `report() counts the reads: ${JSON.stringify(readsOn.report)}`);
+    // Over black and white stripes the arrow turns while the page scrolls, a few frames after each edge at most.
+    const stripes = await dropStripes(page);
+    assert.ok(stripes.over && stripes.lags.length >= 3 && stripes.missed === 0 && stripes.lags.every(n => n <= 4), `the arrow follows the stripes while the page scrolls: ${JSON.stringify(stripes)}`);
     // Endless animations in the list run only in the view. The loading shimmer of a card below the view holds
     // still: it redrew the whole canvas and the header glass every frame while nothing moved (a stutter on
     // Windows). A card in the view still shimmers while it loads.

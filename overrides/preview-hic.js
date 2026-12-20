@@ -17,9 +17,12 @@
  * run only while in the view: outside it they hold still and the canvas rests when nothing moves.
  *
  * Turn off: localStorage.setItem('fromm.previewHic','off') and reload; on again: removeItem.
+ * The drops (scroll-to-top, the chat's latest-message arrow) read how light the page under them is without waiting
+ * for the graphics card (FrommPreviewTone, below): their arrow follows the page while it scrolls.
+ *
  * Numbers while scrolling: FrommPreviewHic.report() in the console (frame gaps, each frame's time in code,
- * layout and paint, pixel reads back from the graphics card, what the slow frames spent their time on, and a log
- * of each frame over 20ms: report().slow).
+ * layout and paint, pixel reads back from the graphics card, the drops' reads (tone*), what the slow frames spent
+ * their time on, and a log of each frame over 20ms: report().slow).
  */
 import { getGlassEngine, surfaceColorOf, clamp, lerp, rgbCss, DESIGN_HEIGHT } from './vendor/liquid-glass-webgl/engine.js?v=webgl6-20261215';
 // Production's check: WebGL glass only on a graphics card (software WebGL takes 100ms+ a frame), or when
@@ -63,9 +66,10 @@ function look() {
   };
 }
 
-const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], work: [], parts: { code: [], layout: [], paint: [] }, slow: [], scrolling: false, plain: 0, reads: [], long: [] };
+const stats = { active: false, paints: 0, drawMs: 0, pictures: 0, around: 0, gaps: [], work: [], parts: { code: [], layout: [], paint: [] }, slow: [], scrolling: false, plain: 0, reads: [], long: [],
+  tone: { reads: 0, results: 0, skipped: 0, waited: 0, issueMs: [], fetchMs: [], lagMs: [], lagFrames: [] } };
 // Running counts for the stutter log (report().slow): what happened between one frame and the next.
-const count = { paints: 0, drawMs: 0, header: 0, around: 0, copies: 0, reads: 0, readMs: 0, hits: 0, hitMs: 0, loads: 0 };
+const count = { paints: 0, drawMs: 0, header: 0, around: 0, copies: 0, reads: 0, readMs: 0, hits: 0, hitMs: 0, loads: 0, tones: 0, toneMs: 0 };
 
 // Reading pixels back from the graphics card (getImageData) waits until it has drawn everything before: on
 // Windows, with the canvas on, a stutter (a drop's lightness, lens-glass.js). Timed for report().
@@ -365,6 +369,111 @@ function frames() {
   requestAnimationFrame(tick);
 }
 
+/* How light the page under a drop is (the scroll-to-top button, the chat's latest-message arrow: their arrow turns
+ * white over a dark page; lens-glass.js, edited by the build) while the canvas is on, read without waiting for the
+ * graphics card. The drop's picture holds the list's canvas, and getImageData waits until the card has drawn it
+ * (Windows: up to ~30ms a read), so the build had it read only once the page stopped: the arrow kept its colour
+ * while the page scrolled. Here the picture goes to a texture of a small WebGL2 context of its own, the drop's middle
+ * is read into a buffer on the card (readPixels into a pixel-pack buffer) and a fence is set; a later frame takes the
+ * bytes once the card has passed the fence (getBufferSubData then copies bytes already there). The colour follows a
+ * frame or two after the picture. The bytes are premultiplied (the canvas's own; lens-glass.js computes alike).
+ * Without WebGL2, or once its context is lost, read() answers false and lens-glass.js reads once the page stops, as
+ * before. Counted in report() (tone*) and in the stutter log (tones, toneMs). */
+const tone = { gl: null, failed: false, tex: null, attached: false, pending: [], spare: [], queued: new Map(), frames: 0, polling: 0 };
+const TONE_PENDING = 4;
+function toneContext() {
+  if (tone.gl || tone.failed) return tone.gl;
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 1;
+    const gl = c.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
+    if (!gl) { tone.failed = true; return null; }
+    c.addEventListener('webglcontextlost', () => { tone.failed = true; tone.gl = null; tone.pending.length = 0; tone.spare.length = 0; tone.queued.clear(); });
+    tone.tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tone.tex);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    // Rows top first (as getImageData), the canvas's premultiplied bytes as they are, no colour conversion.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, gl.createFramebuffer());
+    tone.gl = gl;
+  } catch { tone.failed = true; }
+  return tone.gl;
+}
+function toneIssue(source, x, y, w, h, done, key) {
+  const gl = tone.gl, t0 = performance.now();
+  gl.bindTexture(gl.TEXTURE_2D, tone.tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  if (!tone.attached) { gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tone.tex, 0); tone.attached = true; }
+  const buf = tone.spare.pop() || gl.createBuffer();
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h * 4, gl.STREAM_READ);
+  gl.readPixels(x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.flush();
+  tone.pending.push({ buf, sync, w, h, done, key, at: t0, frame: tone.frames });
+  const ms = performance.now() - t0;
+  stats.tone.reads++; keep(stats.tone.issueMs, ms);
+  count.tones++; count.toneMs += ms;
+  if (!tone.polling) tone.polling = requestAnimationFrame(tonePoll);
+}
+// Each frame: the reads whose fence the card has passed (in order: it works through them in turn), the newest of each
+// drop delivered (an older one finished in the same frame is skipped), then reads that waited for a free buffer.
+function tonePoll() {
+  tone.polling = 0;
+  const gl = tone.gl;
+  if (!gl) return;
+  tone.frames++;
+  const ready = [];
+  while (tone.pending.length && gl.getSyncParameter(tone.pending[0].sync, gl.SYNC_STATUS) === gl.SIGNALED) ready.push(tone.pending.shift());
+  const newest = new Map();
+  for (const p of ready) newest.set(p.key, p);
+  for (const p of ready) {
+    gl.deleteSync(p.sync);
+    if (newest.get(p.key) !== p) { tone.spare.push(p.buf); stats.tone.skipped++; continue; }
+    const t0 = performance.now(), data = new Uint8Array(p.w * p.h * 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, p.buf);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, data);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    tone.spare.push(p.buf);
+    const now = performance.now();
+    stats.tone.results++; keep(stats.tone.fetchMs, now - t0); keep(stats.tone.lagMs, now - p.at); keep(stats.tone.lagFrames, tone.frames - p.frame);
+    count.toneMs += now - t0;
+    try { p.done(data); } catch { /* the drop's own code: its error stays its own */ }
+  }
+  for (const [key, args] of tone.queued) {
+    if (tone.pending.length >= TONE_PENDING) break;
+    tone.queued.delete(key);
+    try { toneIssue(...args); } catch { /* the picture changed size or could not be read: the next retake asks again */ }
+  }
+  if (tone.pending.length || tone.queued.size) tone.polling = requestAnimationFrame(tonePoll);
+}
+window.FrommPreviewTone = {
+  /** Reads the rectangle (x, y, w, h: canvas pixels) of `source` and calls done(bytes: premultiplied RGBA, rows top
+   * first) a frame or two later; a newer read for the same `key` replaces one not yet started. False without WebGL2. */
+  read(source, x, y, w, h, done, key) {
+    if (!toneContext()) return false;
+    const sw = source.width, sh = source.height;
+    if (!sw || !sh) return true;
+    x = Math.min(Math.max(0, Math.round(x)), sw - 1); y = Math.min(Math.max(0, Math.round(y)), sh - 1);
+    w = Math.max(1, Math.min(Math.round(w), sw - x)); h = Math.max(1, Math.min(Math.round(h), sh - y));
+    if (tone.pending.length >= TONE_PENDING) {
+      tone.queued.set(key, [source, x, y, w, h, done, key]); stats.tone.waited++;
+      if (!tone.polling) tone.polling = requestAnimationFrame(tonePoll);
+      return true;
+    }
+    try { toneIssue(source, x, y, w, h, done, key); return true; } catch (e) {
+      // A picture that cannot be read (cross-origin): the arrow stays as it is, as production leaves it.
+      if (e?.name === 'SecurityError') return true;
+      tone.failed = true; tone.gl = null;
+      return false;
+    }
+  },
+  get reader() { return tone.gl ? 'webgl2' : tone.failed ? 'off' : 'unused'; },
+};
+
 const PICTURES = 'img:not([crossorigin]),video:not([crossorigin])';
 function cors(root) {
   // Pictures the page made before this module ran, or without the gallery's own attribute (chat photos,
@@ -571,7 +680,7 @@ window.FrommPreviewHic = {
   supported, stats,
   get on() { return !!stage; },
   report() {
-    const g = stats.gaps, r = stats.reads;
+    const g = stats.gaps, r = stats.reads, t = stats.tone;
     return {
       supported, active: !!stage, tab: typeof state === 'undefined' ? '' : state.filter, plainPictures: stats.plain,
       paints: stats.paints, drawMsAvg: stats.paints ? +(stats.drawMs / stats.paints).toFixed(2) : 0,
@@ -583,7 +692,14 @@ window.FrommPreviewHic = {
       slow: [...stats.slow].sort((a, b) => b.ms - a.ms).slice(0, 8),
       readbacks: r.length, readMsP50: pct(r, 0.5), readMsP95: pct(r, 0.95), readMsMax: pct(r, 1),
       longFrames: stats.long.length, longest: [...stats.long].sort((a, b) => b.ms - a.ms).slice(0, 5),
+      // The drops' lightness while the canvas is on: reads started and delivered, older ones skipped, reads that
+      // waited for a free buffer; main-thread time to start one and to take its bytes; how long after it started
+      // (and how many frames) the arrow got its colour.
+      toneReader: window.FrommPreviewTone.reader, toneReads: t.reads, toneResults: t.results, toneSkipped: t.skipped, toneWaited: t.waited,
+      toneIssueMsP50: pct(t.issueMs, 0.5), toneIssueMsP95: pct(t.issueMs, 0.95), toneFetchMsP50: pct(t.fetchMs, 0.5), toneFetchMsP95: pct(t.fetchMs, 0.95),
+      toneLagMsP50: pct(t.lagMs, 0.5), toneLagMsP95: pct(t.lagMs, 0.95), toneLagFramesP50: pct(t.lagFrames, 0.5), toneLagFramesMax: pct(t.lagFrames, 1),
     };
   },
-  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.work.length = 0; for (const k in stats.parts) stats.parts[k].length = 0; stats.slow.length = 0; stats.reads.length = 0; stats.long.length = 0; },
+  reset() { stats.paints = stats.drawMs = stats.pictures = stats.pictureMs = stats.around = 0; stats.gaps.length = 0; stats.work.length = 0; for (const k in stats.parts) stats.parts[k].length = 0; stats.slow.length = 0; stats.reads.length = 0; stats.long.length = 0;
+    const t = stats.tone; t.reads = t.results = t.skipped = t.waited = 0; for (const k of ['issueMs', 'fetchMs', 'lagMs', 'lagFrames']) t[k].length = 0; },
 };
