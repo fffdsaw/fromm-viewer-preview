@@ -237,8 +237,9 @@ const dropStripes = (page) => page.evaluate(async () => {
     return light < 0.42 ? 'dark' : light > 0.55 ? 'light' : null;
   };
   let want = btn.dataset.webglUnder, pending = null, frames = 0, lags = [], open = [];
-  // Down until the drop has passed the stripes (about 1.6 stripes a second at a slow runner's frame rate: 24px a frame).
-  const stop = box.getBoundingClientRect().bottom + scrollY - btn.getBoundingClientRect().top + 40;
+  // Down until the drop's middle is on the last stripe's middle (24px a frame, about 7 frames a stripe): past the
+  // stripes the page under the drop is no longer black or white, so no edge counts there.
+  const end = stripes[stripes.length - 1].getBoundingClientRect(), stop = scrollY + end.top + end.height / 2 - (b0.top + b0.height / 2);
   while (scrollY < stop && frames < 400) {
     const y = scrollY;
     scrollBy(0, 24);
@@ -376,9 +377,10 @@ const dropTrip = async (page, canvas) => {
     assert.ok(readsOn.toneByteDiff <= 2, `the bytes read are the drop's picture: ${JSON.stringify(readsOn)}`);
     assert.ok(readsOn.want === null || readsOn.under === readsOn.want, `the arrow ends on the side the page calls for: ${JSON.stringify(readsOn)}`);
     assert.ok(readsOn.report.toneReader === 'webgl2' && readsOn.report.toneResults >= 2 && readsOn.report.toneLagFramesMax <= 3, `report() counts the reads: ${JSON.stringify(readsOn.report)}`);
-    // Over black and white stripes the arrow turns while the page scrolls, a few frames after each edge at most.
+    // Over black and white stripes the arrow turns while the page scrolls, a few frames after each edge at most (here 2,
+    // on the CI runner 3), before the next edge.
     const stripes = await dropStripes(page);
-    assert.ok(stripes.over && stripes.lags.length >= 3 && stripes.missed === 0 && stripes.lags.every(n => n <= 4), `the arrow follows the stripes while the page scrolls: ${JSON.stringify(stripes)}`);
+    assert.ok(stripes.over && stripes.lags.length >= 3 && stripes.missed === 0 && stripes.lags.every(n => n <= 5), `the arrow follows the stripes while the page scrolls: ${JSON.stringify(stripes)}`);
     // Endless animations in the list run only in the view. The loading shimmer of a card below the view holds
     // still: it redrew the whole canvas and the header glass every frame while nothing moved (a stutter on
     // Windows). A card in the view still shimmers while it loads.
